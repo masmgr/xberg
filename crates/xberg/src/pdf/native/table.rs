@@ -245,6 +245,7 @@ fn bordered_table_config() -> xberg_native_pdf::structure::spatial_table_detecto
 /// and append bordered detections outside their regions.
 pub(crate) fn extract_ruled_tables(
     doc: &NativeDocument,
+    page_limit: Option<usize>,
     page_paths: &mut TablePagePaths,
 ) -> Result<RuledTableExtraction> {
     use xberg_native_pdf::structure::spatial_table_detector::TableDetectionConfig;
@@ -258,6 +259,7 @@ pub(crate) fn extract_ruled_tables(
         .doc
         .page_count()
         .map_err(|e| PdfError::MetadataExtractionFailed(format!("xberg_native_pdf: failed to get page count: {e}")))?;
+    let page_count = page_count.min(page_limit.unwrap_or(page_count));
     span.record("page_count", page_count);
     let strict_config = TableDetectionConfig::strict();
     let bordered_config = bordered_table_config();
@@ -944,10 +946,11 @@ pub(crate) struct HeuristicTableExtraction {
 /// detector can lock onto.
 ///
 /// Returns the detected tables together with ownership of the exact hierarchy
-/// segments used for reconstruction. Pages in `skip_pages` are never read, so
-/// their segment lists are empty.
+/// segments used for reconstruction. Pages in `skip_pages` have empty segment
+/// lists. Pages past `page_limit` are omitted. Neither set is read.
 pub(crate) fn extract_tables_heuristic(
     doc: &mut NativeDocument,
+    page_limit: Option<usize>,
     allow_single_column: bool,
     skip_pages: &HashSet<u32>,
     artifacts: crate::pdf::native::hierarchy::ArtifactRetention,
@@ -957,7 +960,7 @@ pub(crate) fn extract_tables_heuristic(
         tracing::debug_span!(target: "xberg::pdf", "xberg::pdf::heuristic_tables", skipped_pages = skip_pages.len())
             .entered();
     let (per_page_segments, used_structure_tree) =
-        crate::pdf::native::hierarchy::extract_all_segments_for_tables(doc, artifacts, |page_idx| {
+        crate::pdf::native::hierarchy::extract_all_segments_for_tables(doc, page_limit, artifacts, |page_idx| {
             skip_pages.contains(&((page_idx + 1) as u32))
         })
         .map_err(|e| {
@@ -966,24 +969,12 @@ pub(crate) fn extract_tables_heuristic(
             ))
         })?;
 
-    let page_count = doc
-        .doc
-        .page_count()
-        .map_err(|e| PdfError::MetadataExtractionFailed(format!("xberg_native_pdf: failed to get page count: {e}")))?;
-
     let mut tables = Vec::new();
     let mut grids = Vec::new();
     let mut completed = Vec::new();
 
-    for page_idx in 0..page_count {
+    for (page_idx, segments) in per_page_segments.iter().enumerate() {
         let page_number = (page_idx + 1) as u32;
-        if skip_pages.contains(&page_number) {
-            continue;
-        }
-
-        let Some(segments) = per_page_segments.get(page_idx) else {
-            continue;
-        };
         if segments.is_empty() {
             continue;
         }
@@ -6372,9 +6363,9 @@ mod tests {
         );
         let mut doc = NativeDocument::open_bytes(&bytes).expect("open pinned PDF");
         let mut page_paths = TablePagePaths::default();
-        let ruled = extract_ruled_tables(&doc, &mut page_paths).expect("ruled extraction");
+        let ruled = extract_ruled_tables(&doc, None, &mut page_paths).expect("ruled extraction");
         let covered = ruled.covered_pages();
-        let heuristic = extract_tables_heuristic(&mut doc, false, &covered, Default::default(), &mut page_paths)
+        let heuristic = extract_tables_heuristic(&mut doc, None, false, &covered, Default::default(), &mut page_paths)
             .expect("heuristic extraction");
         let (tables, segments) = (heuristic.tables, heuristic.hierarchy_segments.pages);
         let [segments] = segments.as_slice() else {
@@ -6472,6 +6463,7 @@ mod tests {
         let skip = HashSet::new();
         let extraction = extract_tables_heuristic(
             &mut doc,
+            None,
             false,
             &skip,
             Default::default(),
@@ -6501,6 +6493,7 @@ mod tests {
         let page_count = doc.doc.page_count().expect("table fixture page count");
         let extraction = extract_tables_heuristic(
             &mut doc,
+            None,
             false,
             &skip,
             Default::default(),
@@ -6554,6 +6547,7 @@ mod tests {
 
         let tables = extract_tables_heuristic(
             &mut doc,
+            None,
             false,
             &HashSet::new(),
             Default::default(),
@@ -6603,6 +6597,7 @@ mod tests {
 
         let tables = extract_tables_heuristic(
             &mut doc,
+            None,
             false,
             &HashSet::new(),
             Default::default(),
@@ -6675,6 +6670,7 @@ mod tests {
 
         let baseline = extract_tables_heuristic(
             &mut doc,
+            None,
             false,
             &HashSet::new(),
             Default::default(),
@@ -6690,6 +6686,7 @@ mod tests {
         let skip = pages_baseline_touched.clone();
         let suppressed = extract_tables_heuristic(
             &mut doc,
+            None,
             false,
             &skip,
             Default::default(),
@@ -6764,8 +6761,15 @@ mod tests {
         let mut doc = NativeDocument::open_bytes(&bytes).expect("open two-page fixture");
         assert_eq!(doc.doc.page_count().expect("page count"), 2);
         let run = |doc: &mut NativeDocument, skip: &HashSet<u32>| {
-            extract_tables_heuristic(doc, false, skip, Default::default(), &mut TablePagePaths::default())
-                .expect("heuristic extraction")
+            extract_tables_heuristic(
+                doc,
+                None,
+                false,
+                skip,
+                Default::default(),
+                &mut TablePagePaths::default(),
+            )
+            .expect("heuristic extraction")
         };
         let full = run(&mut doc, &HashSet::new());
         let skipped = run(&mut doc, &HashSet::from([1]));
@@ -7752,7 +7756,7 @@ mod tests {
             };
 
             for cache in [&mut cached, &mut fallback] {
-                let ruled = extract_ruled_tables(&doc, cache).expect("extract ruled tables");
+                let ruled = extract_ruled_tables(&doc, None, cache).expect("extract ruled tables");
                 assert!(ruled.tables.is_empty());
                 assert!(ruled.warnings.is_empty());
             }
@@ -7812,7 +7816,7 @@ mod tests {
         let bytes = build_two_column_bordered_table_pdf();
         let doc = NativeDocument::open_bytes(&bytes).expect("open synthetic PDF");
         let RuledTableExtraction { tables, warnings, .. } =
-            extract_ruled_tables(&doc, &mut TablePagePaths::default()).expect("extract ruled tables");
+            extract_ruled_tables(&doc, None, &mut TablePagePaths::default()).expect("extract ruled tables");
         assert_eq!(tables.len(), 1);
         let table = &tables[0].table;
         assert_eq!(
@@ -8302,6 +8306,7 @@ mod tests {
         let mut doc = NativeDocument::open_bytes(&pdf).unwrap();
         let (segments, _) = crate::pdf::native::hierarchy::extract_all_segments_for_tables(
             &doc,
+            None,
             crate::pdf::native::hierarchy::ArtifactRetention::default(),
             |_| false,
         )
@@ -8328,6 +8333,7 @@ mod tests {
         let mut page_paths = TablePagePaths::default();
         let extraction = extract_tables_heuristic(
             &mut doc,
+            None,
             false,
             &HashSet::new(),
             crate::pdf::native::hierarchy::ArtifactRetention::default(),

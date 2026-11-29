@@ -322,7 +322,7 @@ fn reference_projection() -> (Vec<SegmentData>, AHashSet<SegmentKey>) {
         "1508aa9a0e12e8aad8bbc594a99ded16ce7517518e2689fc6002e59263c3c005"
     );
     let doc = crate::pdf::native::NativeDocument::open_bytes(&bytes).unwrap();
-    let tables = crate::pdf::native::table::extract_ruled_tables(&doc, &mut Default::default())
+    let tables = crate::pdf::native::table::extract_ruled_tables(&doc, None, &mut Default::default())
         .unwrap()
         .tables;
     assert_eq!(
@@ -337,6 +337,7 @@ fn reference_projection() -> (Vec<SegmentData>, AHashSet<SegmentKey>) {
     assert_eq!(sources.len(), 1, "Native cell membership was retained");
     let (pages, _) = crate::pdf::native::hierarchy::script_evidence::extract_all_segment_carriers(
         &doc,
+        None,
         crate::pdf::native::hierarchy::ArtifactRetention::default(),
     )
     .unwrap();

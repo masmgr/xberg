@@ -45,7 +45,6 @@ use pages::build_pages;
 use pages::derive_pages;
 #[cfg(feature = "quality")]
 pub(crate) use pages::drop_unusable_page_boundaries;
-pub(crate) use pages::reconcile_page_boundaries;
 #[cfg(all(feature = "pdf", any(feature = "ocr", feature = "ocr-pipeline")))]
 pub(crate) use pages::render_plain_page_elements;
 #[cfg(all(
@@ -57,6 +56,7 @@ pub(crate) use pages::render_plain_page_elements;
 pub(crate) use pages::render_plain_selected_pages;
 #[cfg(all(feature = "pdf", any(feature = "ocr", feature = "ocr-pipeline")))]
 pub(crate) use pages::source_short_circuits_ocr_page_text;
+pub(crate) use pages::{locate_page_bodies, reconcile_page_boundaries};
 
 /// Internal marker consumed by page derivation before publishing metadata. ~keep
 pub(crate) const ADOPTED_OCR_DOCUMENT_KEY: &str = "xberg:internal:adopted-ocr-document";

@@ -730,6 +730,13 @@ pub(crate) fn extract_all_from_native_document(
     let (mut native_text, mut boundaries, mut page_contents, mut pdf_metadata, financial_rows) =
         crate::pdf::native::text::extract_text_and_metadata(doc, Some(text_config)).map_err(map_native_text_error)?;
 
+    // The recorded page is one-based; its zero-based index is the count of pages read.
+    let page_limit = config
+        .cancel_token
+        .as_ref()
+        .and_then(crate::cancellation::CancellationToken::first_page_past_char_budget)
+        .map(|page| (page - 1) as usize);
+
     // The time limit cut the text loop short: what the limit leaves is the grace period to return the
     // pages already read, which the stages below (each re-reads every page) would outlast. They only
     // decorate those pages, so they are skipped. ~keep
@@ -809,8 +816,8 @@ pub(crate) fn extract_all_from_native_document(
         crate::pdf::native::guard_native_panic(
             || -> Result<TableExtractionResult> {
                 let mut page_paths = crate::pdf::native::table::TablePagePaths::default();
-                let ruled =
-                    crate::pdf::native::table::extract_ruled_tables(doc, &mut page_paths).unwrap_or_else(|error| {
+                let ruled = crate::pdf::native::table::extract_ruled_tables(doc, page_limit, &mut page_paths)
+                    .unwrap_or_else(|error| {
                         tracing::warn!("xberg_native_pdf ruled table extraction failed: {error}");
                         crate::pdf::native::table::RuledTableExtraction {
                             tables: Vec::new(),
@@ -824,6 +831,7 @@ pub(crate) fn extract_all_from_native_document(
                 let covered_pages = ruled.covered_pages();
                 let hierarchy_segments = crate::pdf::native::table::extract_tables_heuristic(
                     doc,
+                    page_limit,
                     allow_single_column,
                     &covered_pages,
                     artifacts,
@@ -885,7 +893,7 @@ pub(crate) fn extract_all_from_native_document(
                         if retain_hierarchy_segments {
                             let (pages, used_structure_tree) =
                                 crate::pdf::native::hierarchy::script_evidence::extract_all_segment_carriers(
-                                    doc, artifacts,
+                                    doc, page_limit, artifacts,
                                 )
                                 .map_err(|error| {
                                     crate::XbergError::parsing(format!("PDF hierarchy extraction failed: {error}"))
@@ -1082,11 +1090,13 @@ pub(crate) fn extract_all_from_native_document(
 
         let (mut native_pages, used_structure_tree) = match extracted_hierarchy_segments.take() {
             Some(segments) => (segments.pages, segments.used_structure_tree),
-            None => crate::pdf::native::hierarchy::script_evidence::extract_all_segment_carriers(doc, artifacts)
-                .map_err(|e| crate::error::XbergError::Parsing {
-                    message: format!("xberg_native_pdf hierarchy extraction failed: {e}"),
-                    source: None,
-                })?,
+            None => {
+                crate::pdf::native::hierarchy::script_evidence::extract_all_segment_carriers(doc, page_limit, artifacts)
+                    .map_err(|e| crate::error::XbergError::Parsing {
+                        message: format!("xberg_native_pdf hierarchy extraction failed: {e}"),
+                        source: None,
+                    })?
+            }
         };
 
         if config.pdf_options.as_ref().is_some_and(|options| options.reading_order) {

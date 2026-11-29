@@ -537,10 +537,11 @@ pub(super) fn execute_chunking(
     result: &mut ExtractedDocument,
     config: &ExtractionConfig,
     heading_source_override: Option<&str>,
+    content_was_cut: bool,
 ) -> Result<()> {
     // Referenced only under `#[cfg(feature = "chunking")]` below; this keeps the
     // parameter warning-free on a build without that feature.
-    let _ = heading_source_override;
+    let _ = (heading_source_override, content_was_cut);
 
     #[cfg(feature = "chunking")]
     if let Some(ref chunking_config) = config.chunking {
@@ -549,8 +550,22 @@ pub(super) fn execute_chunking(
         let _stage_span =
             crate::telemetry::spans::pipeline_stage_span(crate::telemetry::conventions::stages::CHUNKING).entered();
 
+        use super::char_budget_cut::limit_chunk_input;
+        let max_chars = config.max_content_chars;
+        let plain = limit_chunk_input(&result.content, max_chars, false);
+        let formatted = result.formatted_content.as_deref().map(|text| {
+            limit_chunk_input(
+                text,
+                max_chars,
+                config.output_format == crate::core::config::OutputFormat::Html,
+            )
+        });
+        let content_was_cut = content_was_cut
+            || plain.len() < result.content.len()
+            || formatted.map(str::len) != result.formatted_content.as_deref().map(str::len);
+
         #[cfg(feature = "tree-sitter")]
-        if let Some(code_chunks) = try_code_chunks(result, &chunking_config.sizing) {
+        if !content_was_cut && let Some(code_chunks) = try_code_chunks(result, &chunking_config.sizing) {
             result.chunks = Some(code_chunks);
 
             let resolved_config = chunking_config.resolve_preset();
@@ -609,7 +624,7 @@ pub(super) fn execute_chunking(
 
         let formatted_boundaries: Option<Vec<PageBoundary>> =
             if config.output_format != crate::core::config::OutputFormat::Plain {
-                result.formatted_content.as_deref().and_then(|formatted| {
+                formatted.and_then(|formatted| {
                     result
                         .pages
                         .as_deref()
@@ -621,19 +636,19 @@ pub(super) fn execute_chunking(
 
         let (chunk_input, effective_page_boundaries, heading_source) =
             if config.output_format != crate::core::config::OutputFormat::Plain {
-                match result.formatted_content.as_deref() {
+                match formatted {
                     Some(formatted) => {
                         let fmt_boundaries = formatted_boundaries.as_deref().filter(|s| !s.is_empty());
                         (formatted, fmt_boundaries, None)
                     }
-                    None => (result.content.as_str(), page_boundaries, None),
+                    None => (plain, page_boundaries, None),
                 }
             } else {
-                (
-                    result.content.as_str(),
-                    page_boundaries,
-                    heading_source_override.or(result.formatted_content.as_deref()),
-                )
+                let heading_limit = if content_was_cut { max_chars } else { None };
+                let heading_source = heading_source_override
+                    .or(formatted)
+                    .map(|text| limit_chunk_input(text, heading_limit, false));
+                (plain, page_boundaries, heading_source)
             };
 
         let clamped_boundaries: Option<Vec<PageBoundary>> =
@@ -1050,7 +1065,7 @@ mod tests {
         let config = markdown_chunking_config();
         let mut result = make_result_with_formatted(plain, markdown);
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert!(!chunks.is_empty());
@@ -1097,7 +1112,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert!(!chunks.is_empty());
@@ -1125,7 +1140,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert!(!chunks.is_empty());
@@ -1150,7 +1165,7 @@ mod tests {
         };
         let mut result = make_result_with_formatted(plain, djot);
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert!(!chunks.is_empty());
@@ -1175,7 +1190,7 @@ mod tests {
         let config = markdown_chunking_config();
         let mut result = make_result_with_formatted(plain, markdown);
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert!(!chunks.is_empty());
@@ -1199,7 +1214,7 @@ mod tests {
         let config = markdown_chunking_config();
         let mut result = make_result_with_pages_and_formatted(&plain, &markdown, pages);
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert!(!chunks.is_empty(), "chunks must be non-empty");
@@ -1225,7 +1240,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result
             .chunks
@@ -1266,7 +1281,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert!(!chunks.is_empty());
@@ -1310,7 +1325,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated for HTML output");
         assert!(!chunks.is_empty());
@@ -1348,7 +1363,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must still be produced");
         assert!(!chunks.is_empty());
@@ -1390,7 +1405,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated for Djot output");
         assert!(!chunks.is_empty());
@@ -1427,7 +1442,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert!(chunks.len() > 1, "small cap must produce multiple chunks");
@@ -1474,7 +1489,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be Some for plain single-page");
         assert!(!chunks.is_empty());
@@ -1494,7 +1509,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result
             .chunks
@@ -1564,7 +1579,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         assert!(
             result
@@ -1595,7 +1610,7 @@ mod tests {
         };
         let mut result = make_result_with_formatted(markdown, markdown);
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert!(!chunks.is_empty());
@@ -1652,7 +1667,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert_eq!(
@@ -1695,7 +1710,7 @@ mod tests {
             ..Default::default()
         };
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("chunks must be populated");
         assert!(chunks.len() > 1, "expected multiple chunks, got {}", chunks.len());
@@ -1750,7 +1765,7 @@ mod tests {
         };
         let mut result = make_code_result();
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         assert!(result.chunks.is_some(), "code chunks must still be produced");
         let warning = result
@@ -1786,7 +1801,7 @@ mod tests {
         };
         let mut result = make_code_result();
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         assert!(result.chunks.is_some(), "code chunks must still be produced");
         assert_eq!(
@@ -1858,7 +1873,7 @@ mod tests {
             data: None,
         }));
 
-        execute_chunking(&mut result, &config, None).unwrap();
+        execute_chunking(&mut result, &config, None, false).unwrap();
 
         let chunks = result.chunks.expect("code chunks must be produced");
         assert_eq!(chunks.len(), 1);

@@ -1378,6 +1378,7 @@ fn dedupe_redrawn_segments(segments: Vec<SegmentData>) -> Vec<SegmentData> {
 /// the caller should skip font-size clustering and use the pre-assigned roles.
 fn extract_segments_with_structure_tree(
     doc: &NativeDocument,
+    page_limit: Option<usize>,
     artifacts: ArtifactRetention,
     script_geometry: ScriptGeometry,
     skip_page: &(impl Fn(usize) -> bool + Sync),
@@ -1385,7 +1386,8 @@ fn extract_segments_with_structure_tree(
     let Some(page_roles) = structure_tree_page_roles(doc)? else {
         return Ok((Vec::new(), false));
     };
-    let pages = read_pages(page_roles.len(), |page_idx| {
+    let count = page_roles.len().min(page_limit.unwrap_or(page_roles.len()));
+    let pages = read_pages(count, |page_idx| {
         if skip_page(page_idx) {
             return Ok(Vec::new());
         }
@@ -1546,28 +1548,31 @@ pub(crate) fn extract_all_segments(
     doc: &mut NativeDocument,
     artifacts: ArtifactRetention,
 ) -> Result<(Vec<Vec<SegmentData>>, bool)> {
-    extract_all_segments_inner(doc, artifacts, ScriptGeometry::Preserve, &|_: usize| false)
+    extract_all_segments_inner(doc, None, artifacts, ScriptGeometry::Preserve, &|_: usize| false)
 }
 
 // Heuristic tables have plain cell strings, not annotation carriers. Preserve
 // their existing script flattening until table annotations are implemented. ~keep
-/// Pages for which `skip_page` (0-based) holds get an empty segment list without
-/// being read, so the result still has one slot per page.
+/// Up to `page_limit` pages, in order. Pages for which `skip_page` (0-based)
+/// holds get an empty segment list without being read.
 pub(crate) fn extract_all_segments_for_tables(
     doc: &NativeDocument,
+    page_limit: Option<usize>,
     artifacts: ArtifactRetention,
     skip_page: impl Fn(usize) -> bool + Sync,
 ) -> Result<(Vec<Vec<SegmentData>>, bool)> {
-    extract_all_segments_inner(doc, artifacts, ScriptGeometry::Flatten, &skip_page)
+    extract_all_segments_inner(doc, page_limit, artifacts, ScriptGeometry::Flatten, &skip_page)
 }
 
 fn extract_all_segments_inner(
     doc: &NativeDocument,
+    page_limit: Option<usize>,
     artifacts: ArtifactRetention,
     script_geometry: ScriptGeometry,
     skip_page: &(impl Fn(usize) -> bool + Sync),
 ) -> Result<(Vec<Vec<SegmentData>>, bool)> {
-    let (tree_segments, used_tree) = extract_segments_with_structure_tree(doc, artifacts, script_geometry, skip_page)?;
+    let (tree_segments, used_tree) =
+        extract_segments_with_structure_tree(doc, page_limit, artifacts, script_geometry, skip_page)?;
     if used_tree && !tree_segments.is_empty() {
         return Ok((tree_segments, true));
     }
@@ -1575,6 +1580,7 @@ fn extract_all_segments_inner(
     let page_count = doc.doc.page_count().map_err(|e| {
         crate::pdf::error::PdfError::TextExtractionFailed(format!("xberg_native_pdf: failed to get page count: {e}"))
     })?;
+    let page_count = page_count.min(page_limit.unwrap_or(page_count));
 
     let no_roles = HashMap::new();
     let all_pages = read_pages(page_count, |page_idx| {

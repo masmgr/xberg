@@ -677,6 +677,7 @@ mod tests {
         let mut doc = NativeDocument::open_bytes(&bytes).unwrap();
         let mut tables = extract_tables_heuristic(
             &mut doc,
+            None,
             false,
             &Default::default(),
             Default::default(),

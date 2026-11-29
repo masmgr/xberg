@@ -19,6 +19,26 @@ pub(crate) use bytes::{extract_bytes, extract_bytes_with_layout_pages};
 #[allow(unused_imports)]
 pub(crate) use file::extract_file;
 
+/// Give each extraction its own page-stop state while sharing caller cancellation.
+fn scoped_config(config: &crate::core::config::ExtractionConfig) -> Option<Box<crate::core::config::ExtractionConfig>> {
+    let timeout_supported = cfg!(all(feature = "tokio-runtime", not(target_arch = "wasm32")));
+    if config.max_content_chars.is_none() && !(timeout_supported && config.extraction_timeout_secs.is_some()) {
+        return None;
+    }
+    // ~keep Boxed: the file extraction future holds this config across awaits, and instrument copies that future.
+    let mut owned = Box::new(config.clone());
+    owned.ensure_cancel_token();
+    owned.cancel_token = owned
+        .cancel_token
+        .as_ref()
+        .map(crate::cancellation::CancellationToken::scoped);
+    #[cfg(all(feature = "tokio-runtime", not(target_arch = "wasm32")))]
+    if let Some(secs) = owned.extraction_timeout_secs {
+        time_limit::arm(owned.cancel_token.as_ref(), secs);
+    }
+    Some(owned)
+}
+
 #[cfg(all(
     test,
     feature = "pdf",

@@ -7,8 +7,43 @@ use super::tests::build_paged_text_pdf;
 use super::{NativePageTextOptions, extract_all_page_texts};
 use crate::core::config::{ExtractionConfig, PageConfig};
 use crate::core::extractor::extract_bytes;
+use std::sync::{Arc, Mutex};
+use tracing::instrument::WithSubscriber;
+use tracing_subscriber::prelude::*;
 
 const PAGE_COUNT: usize = 20;
+
+#[derive(Clone, Default)]
+struct TableReadPages(Arc<Mutex<Vec<(&'static str, u64)>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for TableReadPages {
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        _: &tracing::Id,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let stage = attrs.metadata().name();
+        if !matches!(stage, "xberg::pdf::ruled_tables_page" | "xberg::pdf::page_read") {
+            return;
+        }
+        struct RecordIndex(Option<u64>);
+        impl tracing::field::Visit for RecordIndex {
+            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                if field.name() == "page_index" {
+                    self.0 = Some(value);
+                }
+            }
+
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        }
+        let mut index = RecordIndex(None);
+        attrs.record(&mut index);
+        if let Some(page) = index.0 {
+            self.0.lock().unwrap().push((stage, page));
+        }
+    }
+}
 
 fn limited_config(max_chars: usize) -> ExtractionConfig {
     ExtractionConfig {
@@ -141,4 +176,25 @@ async fn a_budget_above_the_document_changes_nothing() {
             .iter()
             .any(|warning| warning.source == crate::core::pipeline::char_budget_cut::WARNING_SOURCE)
     );
+}
+
+#[tokio::test]
+async fn the_table_passes_do_not_visit_pages_past_the_text_budget() {
+    let pdf = build_paged_text_pdf(4, 10);
+    for (budget, expected_pages) in [(1, vec![0]), (1_000_000, vec![0, 1, 2, 3])] {
+        let visited = TableReadPages::default();
+        extract_bytes(&pdf, "application/pdf", &limited_config(budget))
+            .with_subscriber(tracing_subscriber::registry().with(visited.clone()))
+            .await
+            .expect("PDF extraction must succeed");
+        let visited = visited.0.lock().unwrap();
+        for stage in ["xberg::pdf::ruled_tables_page", "xberg::pdf::page_read"] {
+            let mut pages: Vec<_> = visited
+                .iter()
+                .filter_map(|(name, page)| (*name == stage).then_some(*page))
+                .collect();
+            pages.sort_unstable();
+            assert_eq!(pages, expected_pages, "{stage}");
+        }
+    }
 }

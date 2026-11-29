@@ -626,11 +626,13 @@ fn collect_owners(spans: &[TextSpan], projected: &[SegmentData]) -> Vec<ScriptOw
 
 pub(crate) fn extract_all_segment_carriers(
     doc: &super::NativeDocument,
+    page_limit: Option<usize>,
     artifacts: ArtifactRetention,
 ) -> crate::pdf::error::Result<(Vec<NativePageSegments>, bool)> {
     let _span = tracing::debug_span!(target: "xberg::pdf", "xberg::pdf::segment_carriers").entered();
     if let Some(page_roles) = super::structure_tree_page_roles(doc)? {
-        let pages = super::read_pages(page_roles.len(), |page| {
+        let count = page_roles.len().min(page_limit.unwrap_or(page_roles.len()));
+        let pages = super::read_pages(count, |page| {
             extract_page(doc, page, &page_roles[page], artifacts, ScriptGeometry::Preserve)
         })?;
         super::log_structure_tree_roles(&pages, |page| {
@@ -647,6 +649,7 @@ pub(crate) fn extract_all_segment_carriers(
         .doc
         .page_count()
         .map_err(|error| crate::pdf::error::PdfError::TextExtractionFailed(error.to_string()))?;
+    let count = count.min(page_limit.unwrap_or(count));
     let no_roles = HashMap::new();
     let pages = super::read_pages(count, |page| {
         extract_page(doc, page, &no_roles, artifacts, ScriptGeometry::Preserve)

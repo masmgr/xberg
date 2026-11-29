@@ -943,7 +943,12 @@ async fn run_pipeline_impl(
     // `result.chunks` overwritten — by the final `execute_chunking` call below once
     // `content` stops changing, so a middle/late processor must not treat these
     // offsets as final.
-    execute_chunking(&mut result, config, chunker_heading_source.as_deref())?;
+    execute_chunking(
+        &mut result,
+        config,
+        chunker_heading_source.as_deref(),
+        char_budget_cut.is_some(),
+    )?;
 
     if let Some(snapshot) = &processor_stages {
         let middle_processors = if config.captioning.is_some() {
@@ -1032,11 +1037,11 @@ async fn run_pipeline_impl(
 
     // `max_content_chars`, stage 2: after the last step that rewrites `content` and before
     // chunking, so the limit holds for the returned text and the chunks only cover what is kept. ~keep
-    char_budget_cut::apply(&mut result, config, char_budget_cut);
+    let content_was_cut = char_budget_cut::apply(&mut result, config, char_budget_cut);
 
     // Chunking runs last, after every step above that rewrites `content` — see the
     // ordering note on this function's doc comment (#213).
-    execute_chunking(&mut result, config, chunker_heading_source.as_deref())?;
+    execute_chunking(&mut result, config, chunker_heading_source.as_deref(), content_was_cut)?;
 
     populate_document_counts(&mut result, images_dropped_after_ocr);
 
@@ -1212,11 +1217,11 @@ pub fn run_pipeline_sync(mut doc: InternalDocument, config: &ExtractionConfig) -
     result = apply_output_format(result, config.output_format.clone());
 
     // `max_content_chars`, stage 2: mirrors `run_pipeline`. ~keep
-    char_budget_cut::apply(&mut result, config, char_budget_cut);
+    let content_was_cut = char_budget_cut::apply(&mut result, config, char_budget_cut);
 
     // Chunking runs last, after every step above that rewrites `content` — see the
     // ordering note on `run_pipeline`'s doc comment (#213).
-    execute_chunking(&mut result, config, chunker_heading_source.as_deref())?;
+    execute_chunking(&mut result, config, chunker_heading_source.as_deref(), content_was_cut)?;
 
     populate_document_counts(&mut result, images_dropped_after_ocr);
 
@@ -2455,7 +2460,7 @@ mod time_limit_vector_tests {
             mime_type: std::borrow::Cow::Borrowed("text/plain"),
             ..Default::default()
         };
-        features::execute_chunking(&mut result, &trimmed, None).expect("chunking must succeed");
+        features::execute_chunking(&mut result, &trimmed, None, false).expect("chunking must succeed");
 
         let chunks = result.chunks.expect("chunks are produced without vectors");
         assert!(
@@ -2489,7 +2494,7 @@ mod time_limit_vector_tests {
             ..Default::default()
         };
 
-        features::execute_chunking(&mut result, &config, None).expect("chunking must succeed");
+        features::execute_chunking(&mut result, &config, None, false).expect("chunking must succeed");
 
         let chunks = result.chunks.as_ref().expect("the chunks are kept");
         assert!(!chunks.is_empty());
@@ -2531,7 +2536,7 @@ mod time_limit_vector_tests {
             ..Default::default()
         };
 
-        features::execute_chunking(&mut result, &config, None).expect("chunking must succeed");
+        features::execute_chunking(&mut result, &config, None, false).expect("chunking must succeed");
 
         assert!(
             result
@@ -2580,7 +2585,7 @@ mod time_limit_vector_tests {
             mime_type: std::borrow::Cow::Borrowed("text/plain"),
             ..Default::default()
         };
-        features::execute_chunking(&mut result, config, None).expect("chunking must succeed");
+        features::execute_chunking(&mut result, config, None, false).expect("chunking must succeed");
         assert!(!result.chunks.as_ref().expect("the chunks are kept").is_empty());
         result
     }

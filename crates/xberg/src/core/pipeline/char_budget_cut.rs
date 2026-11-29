@@ -44,25 +44,26 @@ pub(super) fn cut_before_processing(result: &mut ExtractedDocument, config: &Ext
 
 /// Stage 2: cut the rendered `content` and report the limit in `processing_warnings`, together with
 /// what [`cut_before_processing`] cut and the pages a page loop left unread for the budget.
-pub(super) fn apply(result: &mut ExtractedDocument, config: &ExtractionConfig, early: Option<Cut>) {
+pub(super) fn apply(result: &mut ExtractedDocument, config: &ExtractionConfig, early: Option<Cut>) -> bool {
     let Some(max_chars) = config.max_content_chars else {
-        return;
+        return false;
     };
     let unread_from = config
         .cancel_token
         .as_ref()
         .and_then(crate::cancellation::CancellationToken::first_page_past_char_budget);
-    let late = cut_offset(&result.content, max_chars).map(|offset| {
-        let offset = if config.output_format == OutputFormat::Html {
-            outside_markup(&result.content, offset)
-        } else {
-            offset
-        };
+    let kept_bytes = limit_chunk_input(
+        &result.content,
+        Some(max_chars),
+        config.output_format == OutputFormat::Html,
+    )
+    .len();
+    let late = (kept_bytes < result.content.len()).then(|| {
         // The page text was cut on the plain text in stage 1; the boundaries now index a rendering.
-        cut(result, offset, PageCut::DropOnly)
+        cut(result, kept_bytes, PageCut::DropOnly)
     });
     if early.is_none() && late.is_none() && unread_from.is_none() {
-        return;
+        return false;
     }
 
     // Like a time-limit stop, a page loop the budget cut short leaves a document that must not be
@@ -74,6 +75,7 @@ pub(super) fn apply(result: &mut ExtractedDocument, config: &ExtractionConfig, e
 
     let message = warning_message(max_chars, early, late, unread_from);
     crate::core::diagnostics::push_warning(&mut result.processing_warnings, WARNING_SOURCE, message);
+    true
 }
 
 /// The one warning for both stages and the page loops.
@@ -115,6 +117,15 @@ enum PageCut {
 /// characters falls. `None` when `text` holds no more than `max_chars` characters.
 fn cut_offset(text: &str, max_chars: usize) -> Option<usize> {
     text.char_indices().nth(max_chars).map(|(offset, _)| offset)
+}
+
+/// Bound the text rendered for the final result or used as input for provisional chunks.
+pub(super) fn limit_chunk_input(text: &str, max_chars: Option<usize>, html: bool) -> &str {
+    let Some(offset) = max_chars.and_then(|max_chars| cut_offset(text, max_chars)) else {
+        return text;
+    };
+    let offset = if html { outside_markup(text, offset) } else { offset };
+    &text[..offset]
 }
 
 /// `offset` moved back out of an HTML tag or character reference it falls inside, so the kept
@@ -199,6 +210,12 @@ fn cut(result: &mut ExtractedDocument, offset: usize, page_cut: PageCut) -> Cut 
             Some(allowance) => cut_pages_by_boundaries(pages, allowance, page_cut),
             None => first_page_not_included = cut_pages_by_budget(pages, kept_chars),
         }
+        // A whole table on a partially retained page can carry cells past the cut.
+        if let Some(first) = first_page_not_included {
+            for page in pages.iter_mut().filter(|page| page.page_number >= first) {
+                page.tables.clear();
+            }
+        }
     }
     if let Some(elements) = result.elements.as_mut() {
         cut_within(
@@ -232,7 +249,18 @@ fn cut_page_boundaries(result: &mut ExtractedDocument, offset: usize) -> Option<
         .metadata
         .pages
         .as_mut()
-        .and_then(|structure| structure.boundaries.as_mut())?;
+        .and_then(|structure| structure.boundaries.as_mut());
+    if let Some(boundaries) = boundaries.filter(|boundaries| !boundaries.is_empty()) {
+        return Some(cut_page_ranges(boundaries, &result.content, offset));
+    }
+
+    // Separators and other text between pages also consume the budget. Use verified
+    // page ranges when available, without publishing boundaries the caller did not request.
+    let mut located = crate::extraction::derive::locate_page_bodies(&result.content, result.pages.as_deref()?).ok()?;
+    Some(cut_page_ranges(&mut located, &result.content, offset))
+}
+
+fn cut_page_ranges(boundaries: &mut Vec<crate::types::PageBoundary>, content: &str, offset: usize) -> PageAllowance {
     let first_cut_page = boundaries
         .iter()
         .filter(|boundary| boundary.byte_end > offset)
@@ -243,17 +271,16 @@ fn cut_page_boundaries(result: &mut ExtractedDocument, offset: usize) -> Option<
         .iter_mut()
         .map(|boundary| {
             boundary.byte_end = boundary.byte_end.min(offset);
-            let kept = result
-                .content
+            let kept = content
                 .get(boundary.byte_start..boundary.byte_end)
                 .map_or(0, |text| text.chars().count());
             (boundary.page_number, kept)
         })
         .collect();
-    Some(PageAllowance {
+    PageAllowance {
         kept_chars,
         first_cut_page,
-    })
+    }
 }
 
 /// Keep the pages the page ranges keep. A page with no range (an empty page has none) stays when
@@ -498,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn pages_without_boundaries_share_the_budget_in_order() {
+    fn pages_without_boundaries_count_interpage_separators_towards_the_budget() {
         let mut result = ExtractedDocument {
             content: "aaaa bbbb cccc".to_string(),
             pages: Some(vec![page(1, "aaaa"), page(2, "bbbb"), page(3, "cccc")]),
@@ -509,7 +536,8 @@ mod tests {
 
         let pages = result.pages.as_ref().unwrap();
         assert_eq!(pages.len(), 2);
-        assert_eq!(pages[1].content, "bb");
+        assert_eq!(pages[1].content, "b");
+        assert!(result.metadata.pages.is_none());
         assert!(warnings(&result)[0].contains("Page 2 is the first page not fully included"));
     }
 
@@ -560,6 +588,30 @@ mod tests {
         assert_eq!(pages, [1], "tables on the cut page and after it are dropped");
         assert!(result.document.is_none());
         assert!(warnings(&result)[0].contains(STRUCTURE_OMITTED));
+    }
+
+    #[test]
+    fn drops_nested_tables_on_the_partially_retained_page() {
+        for has_boundaries in [true, false] {
+            let mut result = three_pages();
+            if !has_boundaries {
+                result.metadata.pages = None;
+            }
+            for page in result.pages.as_mut().unwrap() {
+                page.tables.push(std::sync::Arc::new(crate::types::Table {
+                    page_number: page.page_number,
+                    cells: vec![vec![format!("Table on page {}", page.page_number)]],
+                    ..Default::default()
+                }));
+            }
+
+            run(&mut result, &config(Some(6)));
+
+            let pages = result.pages.unwrap();
+            assert_eq!(pages.len(), 2);
+            assert_eq!(pages[0].tables.len(), 1);
+            assert!(pages[1].tables.is_empty());
+        }
     }
 
     #[test]

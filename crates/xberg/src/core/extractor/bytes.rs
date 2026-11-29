@@ -84,24 +84,8 @@ pub(crate) async fn extract_bytes_with_layout_pages(
     // cannot honour must not silently return an empty or broken document. ~keep
     config.validate_max_content_chars()?;
 
-    // `token.cancel()` below needs a token to signal, but `config.cancel_token` is
-    // `None` on every binding-driven and CLI-driven call (see
-    // `ExtractionConfig::ensure_cancel_token`) — install an internal fallback so a
-    // timeout actually stops the extraction instead of merely returning
-    // `Err(Timeout)` while the spawned work keeps running. A caller-supplied token
-    // is always left untouched. Gated identically to the timeout block below: on
-    // wasm32 / without `tokio-runtime` there is no timeout to enforce, so no token
-    // is ever needed.
-    #[cfg(all(feature = "tokio-runtime", not(target_arch = "wasm32")))]
-    let owned_config_with_cancel_token;
-    #[cfg(all(feature = "tokio-runtime", not(target_arch = "wasm32")))]
-    let config: &ExtractionConfig = match super::time_limit::scoped_config(config) {
-        Some(owned) => {
-            owned_config_with_cancel_token = owned;
-            &owned_config_with_cancel_token
-        }
-        None => config,
-    };
+    let config_with_scoped_token = super::scoped_config(config);
+    let config = config_with_scoped_token.as_deref().unwrap_or(config);
 
     let extraction_future = Box::pin(run_byte_extraction(content, mime_type, config, pages));
     // Type-erase before adding the OCR scope to bound the Send proof for native batches. ~keep

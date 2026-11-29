@@ -957,13 +957,40 @@ pub(crate) fn reconcile_page_boundaries(
     let Some(pages) = pages.filter(|pages| pages.len() == boundaries.len()) else {
         return false;
     };
-    let mut reconciled = Vec::with_capacity(boundaries.len());
+    if boundaries
+        .iter()
+        .zip(pages)
+        .any(|(boundary, page)| boundary.page_number != page.page_number)
+    {
+        return false;
+    }
+    match locate_page_bodies(content, pages) {
+        Ok(reconciled) => {
+            *boundaries = reconciled;
+            true
+        }
+        Err(PageBodyLookupError::Missing) => false,
+        Err(PageBodyLookupError::Ambiguous) => {
+            structure.boundaries = None;
+            false
+        }
+    }
+}
+
+pub(crate) enum PageBodyLookupError {
+    Missing,
+    Ambiguous,
+}
+
+/// Find exact, unambiguous page ranges without requiring or changing stored boundaries.
+pub(crate) fn locate_page_bodies(
+    content: &str,
+    pages: &[PageContent],
+) -> Result<Vec<crate::types::PageBoundary>, PageBodyLookupError> {
+    let mut reconciled = Vec::with_capacity(pages.len());
     let mut search_offset = 0;
     let mut located_any = false;
-    for (boundary, page) in boundaries.iter().zip(pages) {
-        if boundary.page_number != page.page_number {
-            return false;
-        }
+    for page in pages {
         if page.content.is_empty() {
             reconciled.push(crate::types::PageBoundary {
                 byte_start: search_offset,
@@ -974,7 +1001,7 @@ pub(crate) fn reconcile_page_boundaries(
         }
         located_any = true;
         let Some(relative_start) = content[search_offset..].find(&page.content) else {
-            return false;
+            return Err(PageBodyLookupError::Missing);
         };
         let byte_start = search_offset + relative_start;
         let byte_end = byte_start + page.content.len();
@@ -987,7 +1014,7 @@ pub(crate) fn reconcile_page_boundaries(
     }
     // ~keep a blank page is an empty range, but only text actually located proves the mapping; all-blank pages prove nothing.
     if !located_any {
-        return false;
+        return Err(PageBodyLookupError::Missing);
     }
     // Both scans must agree: a marker or preamble can contain a complete page body. ~keep
     let mut end = content.len();
@@ -996,13 +1023,11 @@ pub(crate) fn reconcile_page_boundaries(
             continue;
         }
         if content[..end].rfind(page.content.as_str()) != Some(boundary.byte_start) {
-            structure.boundaries = None;
-            return false;
+            return Err(PageBodyLookupError::Ambiguous);
         }
         end = boundary.byte_start;
     }
-    *boundaries = reconciled;
-    true
+    Ok(reconciled)
 }
 
 /// Remove `metadata.pages.boundaries` when they cannot index `content`.

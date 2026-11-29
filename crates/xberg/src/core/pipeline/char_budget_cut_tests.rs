@@ -55,11 +55,13 @@ async fn run_without_processors(config: &ExtractionConfig) -> ExtractedDocument 
     run(config, Arc::new(initialization::ProcessorRegistryState::new_isolated())).await
 }
 
-/// Records the length of `content` each time its stage runs.
+/// Records the lengths of `content` and the provisional chunk range each time its stage runs.
+type Observations = Arc<Mutex<Vec<(&'static str, usize, Option<usize>)>>>;
+
 struct RecordLength {
     name: &'static str,
     stage: ProcessingStage,
-    seen: Arc<Mutex<Vec<(&'static str, usize)>>>,
+    seen: Observations,
 }
 
 impl Plugin for RecordLength {
@@ -71,10 +73,14 @@ impl Plugin for RecordLength {
 #[async_trait::async_trait]
 impl PostProcessor for RecordLength {
     async fn process(&self, result: &mut ExtractedDocument, _: &ExtractionConfig) -> Result<()> {
+        let chunk_end = result
+            .chunks
+            .as_ref()
+            .and_then(|chunks| chunks.iter().map(|chunk| chunk.metadata.byte_end).max());
         self.seen
             .lock()
             .unwrap()
-            .push((self.name, result.content.chars().count()));
+            .push((self.name, result.content.chars().count(), chunk_end));
         Ok(())
     }
 
@@ -104,13 +110,108 @@ async fn every_post_processor_stage_sees_the_cut_text() {
     let result = run(&config(OutputFormat::Plain), state).await;
 
     let seen = seen.lock().unwrap();
-    let stages: Vec<&str> = seen.iter().map(|(name, _)| *name).collect();
+    let stages: Vec<&str> = seen.iter().map(|(name, _, _)| *name).collect();
     assert_eq!(stages, ["record-early", "record-middle", "record-late"]);
-    for (name, chars) in seen.iter() {
+    for (name, chars, _) in seen.iter() {
         assert!(*chars <= MAX_CHARS, "{name} saw {chars} characters");
     }
     assert_eq!(result.content.chars().count(), MAX_CHARS);
     assert_eq!(limit_warnings(&result).len(), 1);
+}
+
+#[cfg(feature = "chunking")]
+#[tokio::test]
+async fn middle_and_late_processors_only_see_chunks_within_the_rendered_budget() {
+    for format in [OutputFormat::Markdown, OutputFormat::Djot, OutputFormat::Html] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::new(initialization::ProcessorRegistryState::new_isolated());
+        for (name, stage) in [
+            ("record-middle", ProcessingStage::Middle),
+            ("record-late", ProcessingStage::Late),
+        ] {
+            state
+                .register(Arc::new(RecordLength {
+                    name,
+                    stage,
+                    seen: Arc::clone(&seen),
+                }))
+                .unwrap();
+        }
+        let config = ExtractionConfig {
+            chunking: Some(crate::core::config::ChunkingConfig::default()),
+            ..config(format.clone())
+        };
+
+        run(&config, state).await;
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        for (stage, _, chunk_end) in seen.iter() {
+            let end = chunk_end.expect("the stage must see provisional chunks");
+            assert!(
+                end > 0 && end <= MAX_CHARS,
+                "{format:?} {stage} saw chunks through byte {end}"
+            );
+        }
+    }
+}
+
+#[cfg(all(feature = "chunking", feature = "tree-sitter"))]
+#[tokio::test]
+async fn truncated_code_uses_chunks_from_the_kept_source() {
+    use crate::types::metadata::{CodeChunkInfo, CodeMetadata, FormatMetadata};
+
+    let first = "fn first() {}";
+    let second = "fn beyond_limit() {}";
+    let source = format!("{first}\n\n{second}");
+    let mut builder = InternalDocumentBuilder::new("code");
+    builder.push_paragraph(&source, Vec::new(), None, None);
+    let mut doc = builder.build();
+    doc.metadata.format = Some(FormatMetadata::Code(CodeMetadata {
+        chunks: [(first, 0), (second, first.len() + 2)]
+            .into_iter()
+            .map(|(text, start)| CodeChunkInfo {
+                text: text.to_string(),
+                context_path: Vec::new(),
+                node_types: vec!["function_item".to_string()],
+                byte_start: start,
+                byte_end: start + text.len(),
+            })
+            .collect(),
+        data: None,
+    }));
+    let mut config = ExtractionConfig {
+        chunking: Some(crate::core::config::ChunkingConfig::default()),
+        max_content_chars: Some(source.len()),
+        ..config(OutputFormat::Plain)
+    };
+    let unlimited = run_pipeline_with_isolated_registry(
+        doc.clone(),
+        &config,
+        Arc::new(initialization::ProcessorRegistryState::new_isolated()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        unlimited.chunks.unwrap().len(),
+        2,
+        "the code-aware path must run when the source fits"
+    );
+
+    config.max_content_chars = Some(first.len());
+    let limited = run_pipeline_with_isolated_registry(
+        doc,
+        &config,
+        Arc::new(initialization::ProcessorRegistryState::new_isolated()),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(limited.content, first);
+    let chunks = limited.chunks.unwrap();
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].content, first);
+    assert_eq!(chunks[0].metadata.byte_end, first.len());
 }
 
 #[tokio::test]
