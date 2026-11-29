@@ -1,10 +1,83 @@
 //! Regression test for issue #773.
 //! Validates that environment variable overrides are correctly applied during configuration loading.
 
+use std::process::Command;
+
 use xberg::{EmbeddingModelType, ExtractionConfig};
 use xberg_child_test::{child_test_root, run_child_test};
 
 const OVERRIDE_CASE: &str = "XBERG_CONFIG_OVERRIDE_TEST_CASE";
+const MAX_CONTENT_CHARS: &str = "XBERG_MAX_CONTENT_CHARS";
+
+#[test]
+fn max_content_chars_env_applies_to_extract_and_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("sample.txt");
+    std::fs::write(&input, "日本語🙂ABCDE").unwrap();
+
+    for subcommand in ["extract", "batch"] {
+        for (flags, expected) in [(&[][..], "日本語🙂"), (&["--max-content-chars", "5"][..], "日本語🙂A")] {
+            let output = Command::new(env!("CARGO_BIN_EXE_xberg"))
+                .arg(subcommand)
+                .arg(&input)
+                .args([
+                    "--no-config-discovery",
+                    "--format",
+                    "json",
+                    "--config-json",
+                    r#"{"max_content_chars":2,"use_cache":false}"#,
+                ])
+                .args(flags)
+                .env_remove("XBERG_OCR_TESSDATA_MODEL")
+                .env(MAX_CONTENT_CHARS, "4")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{subcommand}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let result = if subcommand == "extract" {
+                &json["result"]
+            } else {
+                &json["results"][0]
+            };
+            assert_eq!(result["content"], expected, "{subcommand} {flags:?}");
+            assert!(
+                result["processing_warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|warning| { warning["source"] == "max_content_chars" }),
+                "{subcommand} {flags:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn extract_and_batch_reject_invalid_max_content_chars_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("sample.txt");
+    std::fs::write(&input, "content").unwrap();
+
+    for subcommand in ["extract", "batch"] {
+        for value in ["0", "invalid"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_xberg"))
+                .arg(subcommand)
+                .arg(&input)
+                .arg("--no-config-discovery")
+                .env_remove("XBERG_OCR_TESSDATA_MODEL")
+                .env(MAX_CONTENT_CHARS, value)
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "{subcommand} accepted {value}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(MAX_CONTENT_CHARS), "{subcommand}: {stderr}");
+        }
+    }
+}
 
 fn run_override_case(child: &str, variable: &str, value: &str) {
     run_child_test(child, OVERRIDE_CASE, variable, |command| {

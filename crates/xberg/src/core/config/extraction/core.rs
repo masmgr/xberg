@@ -226,11 +226,11 @@ pub struct ExtractionConfig {
     #[serde(default = "ExtractionConfig::default_extraction_timeout")]
     pub extraction_timeout_secs: Option<u64>,
 
-    /// Maximum number of Unicode characters (`char`s) of the extracted `content`.
+    /// Maximum number of Unicode scalar values (Rust `char`s) in the returned `content`.
     ///
     /// When the document holds more text, PDF page loops stop reading once the pages read fill the
     /// budget (native text at the page that fills it, OCR before the next batch, counted in page
-    /// order), and the result is cut at this many characters: the plain text before
+    /// order), and the partial result holds at most this many characters: the plain text is cut before
     /// post-processing and the LLM stages, the rendered content again before chunking. `pages`,
     /// `elements`, the page boundaries, `tables`, `ocr_elements` and the chunks follow the cut;
     /// `document` and `djot_content` are omitted when a cut happens. A `max_content_chars`
@@ -238,7 +238,9 @@ pub struct ExtractionConfig {
     /// formats are read in full and then cut.
     ///
     /// Only the plain, markdown, djot and html output formats are accepted. An HTML cut never ends
-    /// inside a tag or character reference, so it may keep fewer characters.
+    /// inside a tag or character reference, so it may keep fewer characters. Markup counts
+    /// toward the limit. Early stopping and post-processing can yield fewer characters too.
+    /// `DiffOptions::max_content_chars` instead counts UTF-8 bytes before comparison.
     ///
     /// `None` (the default) means no limit. `Some(0)` is rejected.
     #[serde(default)]

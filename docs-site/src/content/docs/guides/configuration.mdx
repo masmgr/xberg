@@ -182,7 +182,7 @@ Automatic discovery is a CLI and server feature. The Node binding has no discove
 
 ### Environment Variable Overrides
 
-`ExtractionConfig::apply_env_overrides()` applies `XBERG_*` variables on top of an already-loaded config. Each variable that is set overrides the matching config-file value; unset variables are ignored. The `serve` and `mcp` commands call it automatically after loading the config. The `extract` and `batch` commands do not apply it — use flags or `--config-json` there.
+`ExtractionConfig::apply_env_overrides()` applies `XBERG_*` variables on top of an already-loaded config. Each set variable overrides the matching config-file value. The `serve` and `mcp` commands call it after loading the config. The `extract` and `batch` commands read `XBERG_MAX_CONTENT_CHARS` and `XBERG_OCR_TESSDATA_MODEL` directly.
 
 | Variable | Overrides |
 | --- | --- |
@@ -190,7 +190,7 @@ Automatic discovery is a CLI and server feature. The Node binding has no discove
 | `XBERG_OCR_BACKEND` | OCR backend (`tesseract`, `paddle-ocr`, `sceptre`, `vlm`) |
 | `XBERG_DISABLE_OCR` | Disable OCR entirely (`true`/`false`) |
 | `XBERG_STRICT_PARSE` | Error instead of plain-text fallback on unparseable YAML/JSON/TOML/XML (`true`/`false`) |
-| `XBERG_MAX_CONTENT_CHARS` | Maximum Unicode characters of the extracted content (positive integer) |
+| `XBERG_MAX_CONTENT_CHARS` | Per-document limit for partial extraction, in Unicode scalar values (positive integer) |
 | `XBERG_CHUNKING_MAX_CHARS` | Maximum characters per chunk |
 | `XBERG_CHUNKING_MAX_OVERLAP` | Overlap between chunks |
 | `XBERG_CHUNKING_TOKENIZER` | HuggingFace tokenizer model ID for token-based sizing |
@@ -212,13 +212,24 @@ Server-only variables (`XBERG_HOST`, `XBERG_PORT`, `XBERG_CORS_ORIGINS`, `XBERG_
 For the `extract` and `batch` commands, sources are applied highest to lowest:
 
 1. Individual CLI flags (`--ocr`, `--output-format`, `--chunk`, …)
-2. Inline JSON (`--config-json` or `--config-json-base64`) — merged field by field, not whole-object
-3. Config file — explicit `--config`, otherwise the auto-discovered `xberg.toml`
-4. Built-in defaults
+2. Supported environment overrides (`XBERG_MAX_CONTENT_CHARS`, `XBERG_OCR_TESSDATA_MODEL`)
+3. Inline JSON (`--config-json` or `--config-json-base64`), merged field by field
+4. Config file (`--config` or the auto-discovered `xberg.toml`)
+5. Built-in defaults
 
 The `serve` and `mcp` commands add environment variables on top of the loaded config via `apply_env_overrides()`, so a set `XBERG_*` variable overrides the config-file value in those modes.
 
 ## Common Use Cases
+
+### Partial Text Extraction
+
+Set `max_content_chars` to a positive integer to return at most that many Unicode scalar values in each document's `content`. For example, `日🙂` counts as two. Omit the setting to leave the length unlimited. The limit applies to the plain-text input to post-processing and then to the rendered result. PDF text and OCR page loops can stop early. The result can contain fewer characters than requested and can differ from the same-length prefix of an unrestricted extraction.
+
+Supported content formats are plain, Markdown, Djot, and HTML. Markup counts toward the limit. An HTML cut can back up to avoid ending inside a tag or character reference. When content is shortened or a page loop stops early, `processing_warnings` contains a `max_content_chars` warning.
+
+Use `--max-content-chars N` or set `XBERG_MAX_CONTENT_CHARS` for both `xberg extract` and `xberg batch`. The limit applies separately to each document in a batch.
+
+`DiffOptions.max_content_chars` is a separate option for comparing existing results. It limits each comparison input in UTF-8 **bytes** and backs up to a character boundary. For example, `日🙂` takes seven UTF-8 bytes.
 
 ### Cache and Quality Processing
 

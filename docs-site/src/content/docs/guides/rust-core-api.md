@@ -425,7 +425,12 @@ pub fn compare(
 ) -> ExtractionDiff;
 ```
 
-`DiffOptions` has three fields: `include_metadata`, `include_embedded`, and `max_content_chars` (truncates `content` before diffing; `None` means no truncation). `ExtractionDiff` contains:
+`DiffOptions` has three fields. `include_metadata` and `include_embedded` control what is compared.
+`max_content_chars` limits each input's `content` in UTF-8 bytes before diffing, backing up to a character
+boundary. `None` leaves the content intact. The separate `ExtractionConfig::max_content_chars` option
+counts Unicode scalar values for partial extraction.
+
+`ExtractionDiff` contains the following fields.
 
 | Field | Type | Description |
 |---|---|---|

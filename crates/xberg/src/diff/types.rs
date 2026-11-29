@@ -20,10 +20,9 @@ pub struct DiffOptions {
     pub include_metadata: bool,
     /// Include embedded-children changes in the diff. Default: `true`.
     pub include_embedded: bool,
-    /// Truncate content to this many characters before diffing.
+    /// Truncate each document's content to at most this many UTF-8 bytes before diffing.
     ///
-    /// Useful for very large documents where only the first N characters matter.
-    /// `None` means no truncation.
+    /// The cut backs up to a character boundary. `None` means no truncation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_content_chars: Option<usize>,
 }

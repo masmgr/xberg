@@ -122,9 +122,7 @@ impl ExtractionConfig {
         self.apply_env_tessdata_model()
     }
 
-    /// Apply only `XBERG_OCR_TESSDATA_MODEL`, the one override the CLI's `extract` and `batch`
-    /// commands read (every other override is applied by [`Self::apply_env_overrides`] for
-    /// `serve`, `mcp` and `doctor`).
+    /// Apply the `XBERG_OCR_TESSDATA_MODEL` override used by the CLI's `extract` and `batch` commands.
     ///
     /// The value sets the top-level `tessdata_model`, so it reaches every OCR the extraction
     /// performs without creating an `ocr` section, and clears an `ocr` section's own set so the
@@ -340,6 +338,18 @@ impl ExtractionConfig {
             };
         }
 
+        self.apply_env_max_content_chars()
+    }
+
+    /// Apply the `XBERG_MAX_CONTENT_CHARS` override to the per-document text limit.
+    ///
+    /// An unset variable leaves the existing configuration in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns `XbergError::Validation` when the value is outside the positive `usize` range.
+    #[cfg_attr(alef, alef(skip))]
+    pub fn apply_env_max_content_chars(&mut self) -> Result<()> {
         if let Ok(val) = std::env::var("XBERG_MAX_CONTENT_CHARS") {
             let max_chars = val
                 .parse::<usize>()

@@ -300,9 +300,16 @@ export XBERG_STRICT_PARSE=true
 **Type**: `usize` (positive integer)
 **Default**: unset (no limit)
 
-Maximum number of Unicode characters of the extracted `content`. Longer text is cut at exactly this length and a
-`max_content_chars` warning is added to `processing_warnings`. A PDF stops reading pages once the budget is filled.
-Only the plain, markdown, djot and html output formats are accepted. `0` or a non-numeric value is rejected.
+Limits partial extraction to at most this many Unicode scalar values in each document's returned `content`.
+PDF text and OCR loops can stop early. Post-processing and HTML cut boundaries can also leave fewer characters.
+Markup counts toward the limit. Shortening or early stopping adds a `max_content_chars` processing warning.
+Supported content formats are plain, Markdown, Djot, and HTML. The value must be a positive integer.
+
+`xberg extract` and `xberg batch` apply this variable after config files and inline JSON.
+`--max-content-chars` takes precedence over a valid environment value.
+
+`DiffOptions.max_content_chars` limits each diff input in UTF-8 bytes before comparison and backs up to a
+character boundary.
 
 ```bash title="Keep the first 10,000 characters"
 export XBERG_MAX_CONTENT_CHARS=10000

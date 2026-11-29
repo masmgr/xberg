@@ -208,7 +208,8 @@ pub struct ExtractionOverrides {
     pub strict_parse: Option<bool>,
 
     /// Stop extraction once the content holds this many Unicode characters, and return the text
-    /// cut at exactly this length with a `max_content_chars` warning.
+    /// returned as a partial extraction of at most this many Unicode scalar values,
+    /// with a `max_content_chars` warning when shortened. Overrides `XBERG_MAX_CONTENT_CHARS`.
     #[arg(long)]
     pub max_content_chars: Option<usize>,
 

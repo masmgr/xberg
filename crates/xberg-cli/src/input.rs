@@ -34,9 +34,7 @@ pub(crate) fn apply_json_overrides(
 }
 
 /// The config `extract` and `batch` run with, in increasing precedence: the config file (or the
-/// discovered one) and inline JSON, `XBERG_OCR_TESSDATA_MODEL`, then the CLI flags. Only that one
-/// environment variable is read here; the other `XBERG_*` overrides stay specific to `serve`,
-/// `mcp` and `doctor`.
+/// discovered one) and inline JSON, the two environment overrides below, then the CLI flags.
 pub(crate) fn extraction_config(
     config_path: Option<PathBuf>,
     discover: bool,
@@ -47,6 +45,7 @@ pub(crate) fn extraction_config(
     let mut config = crate::commands::load_config(config_path, discover)?;
     apply_json_overrides(&mut config, config_json, config_json_base64)?;
     config.apply_env_tessdata_model()?;
+    config.apply_env_max_content_chars()?;
     overrides.apply(&mut config);
     Ok(config)
 }
