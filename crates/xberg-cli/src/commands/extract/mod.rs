@@ -101,19 +101,33 @@ pub fn extract_command(
     mime_type: Option<String>,
     format: WireFormat,
     destinations: ExtractDestinations,
+    max_content_chars: Option<std::num::NonZeroUsize>,
     process_start: Option<Instant>,
 ) -> Result<()> {
     let ExtractDestinations { output_dir, output } = destinations;
     let emit_stage_timing = stage_timing_requested();
 
+    if max_content_chars.is_some() && (format != WireFormat::Text || config.output_format != OutputFormat::Plain) {
+        anyhow::bail!("--max-content-chars requires --format text and --content-format plain");
+    }
     refuse_binary_output_to_terminal(&config, &format, output.is_some())?;
 
     let t0 = Instant::now();
-    let result = extract_input_sync(input, mime_type.as_deref(), &config)?;
+    let mut result = extract_input_sync(input, mime_type.as_deref(), &config)?;
     let elapsed = t0.elapsed();
     let extraction_time_ms = elapsed.as_secs_f64() * 1000.0;
 
     let stage_timings = emit_stage_timing.then(|| build_stage_timings(process_start, t0, extraction_time_ms, &config));
+
+    if let Some(limit) = max_content_chars
+        && let Some((end, _)) = result.content.char_indices().nth(limit.get())
+    {
+        result.content.truncate(end);
+        result.processing_warnings.push(xberg::ProcessingWarning {
+            source: "max_content_chars".into(),
+            message: format!("Output truncated to {limit} characters.").into(),
+        });
+    }
 
     if let Some(path) = &output {
         write_document_file(&result, requested_binary_format(&config), path)?;

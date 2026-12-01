@@ -102,6 +102,14 @@ xberg extract document.pdf
 xberg extract document.pdf --mime-type application/pdf
 ```
 
+Use `--max-content-chars` to print up to 2,000 characters from a document.
+
+```bash
+xberg extract report.pdf --max-content-chars 2000
+```
+
+The limit counts Unicode scalar values after extraction. It applies to plain text written to stdout or `--output`. A warning goes to stderr when the CLI omits text.
+
 ### Batch Extract Multiple Files
 
 ```bash title="Terminal"

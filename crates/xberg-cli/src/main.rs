@@ -210,6 +210,11 @@ enum Commands {
         #[arg(short, long, default_value = "text")]
         format: WireFormat,
 
+        /// Output at most N Unicode scalar values of plain text. Warns on stderr when text is omitted.
+        /// Applies after extraction and requires --format text and --content-format plain.
+        #[arg(long, value_name = "N")]
+        max_content_chars: Option<std::num::NonZeroUsize>,
+
         /// Directory where extracted image files are written (text/toon output only).
         ///
         /// When `--extract-images true` is used with text or toon format, the markdown content
@@ -982,6 +987,7 @@ fn main() -> Result<()> {
             config_json_base64,
             mime_type,
             format,
+            max_content_chars,
             output_dir,
             output,
             overrides,
@@ -1014,6 +1020,7 @@ fn main() -> Result<()> {
                 mime_type,
                 format,
                 commands::extract::ExtractDestinations { output_dir, output },
+                max_content_chars,
                 process_start,
             )?;
         }

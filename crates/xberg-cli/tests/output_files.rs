@@ -4,6 +4,59 @@ fn xberg_bin() -> &'static str {
     env!("CARGO_BIN_EXE_xberg")
 }
 
+#[test]
+fn max_content_chars_limits_plain_output_and_warns_only_on_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.txt");
+    std::fs::write(&input, "日本🌸abc").unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(xberg_bin())
+            .arg("extract")
+            .arg(&input)
+            .arg("--no-config-discovery")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        output
+    };
+
+    let full = String::from_utf8(run(&[]).stdout).unwrap();
+    let exact = run(&["--max-content-chars", &full.chars().count().to_string()]);
+    assert_eq!(exact.stdout, full.as_bytes());
+    assert!(!String::from_utf8_lossy(&exact.stderr).contains("warning [max_content_chars]"));
+
+    let clipped = run(&["--max-content-chars", "3"]);
+    assert_eq!(clipped.stdout, "日本🌸".as_bytes());
+    assert!(String::from_utf8_lossy(&clipped.stderr).contains("warning [max_content_chars]"));
+
+    let path = dir.path().join("limited.txt");
+    let file = run(&["--max-content-chars", "3", "--output", path.to_str().unwrap()]);
+    assert!(file.stdout.is_empty());
+    assert_eq!(std::fs::read(path).unwrap(), clipped.stdout);
+    assert!(String::from_utf8_lossy(&file.stderr).contains("warning [max_content_chars]"));
+}
+
+#[test]
+fn max_content_chars_rejects_structured_output_before_extraction() {
+    for args in [["--format", "json"], ["--format", "toon"], ["--content-format", "html"]] {
+        let output = Command::new(xberg_bin())
+            .args([
+                "extract",
+                "--stdin",
+                "--no-config-discovery",
+                "--max-content-chars",
+                "3",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--max-content-chars requires"));
+    }
+}
+
 fn html_input(dir: &tempfile::TempDir, name: &str, heading: &str) -> std::path::PathBuf {
     let path = dir.path().join(name);
     std::fs::write(&path, format!("<h1>{heading}</h1><p>Converted body.</p>")).expect("write HTML input");
