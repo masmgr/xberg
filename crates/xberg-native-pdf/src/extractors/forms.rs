@@ -449,6 +449,10 @@ impl FormExtractor {
         let Some(Object::Name(value)) = Self::inherited_attr(doc, dict, "V") else {
             return ButtonSelection::Inherited;
         };
+        // /Off means no widget is selected, so every widget can inherit it.
+        if value == "Off" {
+            return ButtonSelection::Inherited;
+        }
         let Some(Object::Array(kids)) = dict.get("Kids").and_then(|kids| Self::resolve_object(doc, kids).ok()) else {
             return ButtonSelection::Inherited;
         };

@@ -338,6 +338,7 @@ fn shared_button_value_respects_retained_widget_appearance_states() {
         (RADIO, None, false, "Off", "EarlySelection", Some("EarlySelection")),
         (RADIO, None, true, "Off", "EarlySelection", Some("EarlySelection")),
         (RADIO, None, false, "LateSelection", "LateSelection", None),
+        (RADIO, None, false, "Off", "Off", Some("false")),
         (RADIO, None, false, "Off", "0", Some("0")),
         (RADIO, None, false, "1", "1", None),
         (RADIO, None, true, "Off", "1", None),
@@ -376,10 +377,11 @@ fn shared_button_value_respects_retained_widget_appearance_states() {
         pdf.save_to(&mut bytes).unwrap();
         let request = ExtractInputWithOptions::new(ExtractInput::from_bytes(bytes, "application/pdf", None));
         let full = run(request.clone(), &cfg).unwrap();
+        let full_value = if selected == "Off" { "false" } else { selected };
         assert!(
             full.form_fields
                 .iter()
-                .any(|field| field.value.as_deref() == Some(selected))
+                .any(|field| field.value.as_deref() == Some(full_value))
         );
 
         let mut limited_request = request;
@@ -393,7 +395,7 @@ fn shared_button_value_respects_retained_widget_appearance_states() {
                 .all(|field| field.value.as_deref() == expected)
         );
         assert_eq!(
-            limited.content.contains(&format!("answer: {selected}")),
+            limited.content.contains(&format!("answer: {full_value}")),
             expected.is_some()
         );
     }
