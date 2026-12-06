@@ -334,6 +334,10 @@ fn shared_radio_value_respects_retained_widget_appearance_states() {
         ),
         (None, false, "Off", "EarlySelection", Some("EarlySelection")),
         (None, true, "Off", "EarlySelection", Some("EarlySelection")),
+        (None, false, "LateSelection", "LateSelection", None),
+        (None, false, "Off", "0", Some("0")),
+        (None, false, "1", "1", None),
+        (None, true, "Off", "1", None),
     ] {
         let first = pdf.get_dictionary_mut(first_widget).unwrap();
         if let Some(state) = first_state {
@@ -343,13 +347,25 @@ fn shared_radio_value_respects_retained_widget_appearance_states() {
         }
         if stream_appearance {
             first.set("AP", dictionary! { "N" => normal });
+        } else {
+            first.remove(b"AP");
+        }
+        let group = pdf.get_dictionary_mut(parent).unwrap();
+        group.set("V", Object::Name(selected.as_bytes().to_vec()));
+        if matches!(selected, "0" | "1") {
+            group.set(
+                "Opt",
+                vec![
+                    Object::string_literal("EarlySelection"),
+                    Object::string_literal("LateSelection"),
+                ],
+            );
+        } else {
+            group.remove(b"Opt");
         }
         pdf.get_dictionary_mut(last_widget)
             .unwrap()
             .set("AS", Object::Name(last_state.as_bytes().to_vec()));
-        pdf.get_dictionary_mut(parent)
-            .unwrap()
-            .set("V", Object::Name(selected.as_bytes().to_vec()));
         let mut bytes = Vec::new();
         pdf.save_to(&mut bytes).unwrap();
         let request = ExtractInputWithOptions::new(ExtractInput::from_bytes(bytes, "application/pdf", None));
@@ -370,7 +386,10 @@ fn shared_radio_value_respects_retained_widget_appearance_states() {
                 .iter()
                 .all(|field| field.value.as_deref() == expected)
         );
-        assert_eq!(limited.content.contains(selected), expected.is_some());
+        assert_eq!(
+            limited.content.contains(&format!("answer: {selected}")),
+            expected.is_some()
+        );
     }
 }
 

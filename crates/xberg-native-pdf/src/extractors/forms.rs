@@ -27,15 +27,32 @@ struct VisibleWidgetStates {
 
 impl VisibleWidgetStates {
     /// Return whether this widget adds information to propagate to its parent.
-    fn record(&mut self, appearance: Option<&Object>) -> bool {
+    fn record(&mut self, appearance: Option<&Object>, inherits_value: bool) -> bool {
         match appearance {
-            None => {
+            None if inherits_value => {
                 let changed = !self.inherits_value;
                 self.inherits_value = true;
                 changed
             }
             Some(Object::Name(name)) if name != "Off" => self.selected.insert(name.clone()),
             _ => false,
+        }
+    }
+}
+
+/// Where a radio group's /V can be attributed when a widget omits /AS.
+enum RadioSelection {
+    Inherited,
+    ExplicitAppearance,
+    IndexedWidget(ObjectRef),
+}
+
+impl RadioSelection {
+    fn allows_inheritance(&self, widget: ObjectRef) -> bool {
+        match self {
+            Self::Inherited => true,
+            Self::ExplicitAppearance => false,
+            Self::IndexedWidget(selected) => *selected == widget,
         }
     }
 }
@@ -346,6 +363,7 @@ impl FormExtractor {
             return Ok(Vec::new());
         }
         let mut visible_fields = HashMap::<ObjectRef, VisibleWidgetStates>::new();
+        let mut radio_selections = HashMap::new();
         for index in 0..doc.page_count()? {
             let Ok(page) = doc.get_page_shared(index) else {
                 continue;
@@ -376,16 +394,28 @@ impl FormExtractor {
                 let appearance = dict
                     .get("AS")
                     .map(|state| Self::resolve_object(doc, state).unwrap_or(Object::Null));
-                visible_fields.entry(reference).or_default().record(appearance.as_ref());
                 let mut parent = dict.get("Parent").and_then(Object::as_reference);
+                let inherits_value = appearance.is_none()
+                    && parent.is_none_or(|group| {
+                        radio_selections
+                            .entry(group)
+                            .or_insert_with(|| Self::radio_selection(doc, group))
+                            .allows_inheritance(reference)
+                    });
+                visible_fields
+                    .entry(reference)
+                    .or_default()
+                    .record(appearance.as_ref(), inherits_value);
                 for _ in 0..MAX_PARENT_DEPTH {
                     let Some(reference) = parent else { break };
                     match visible_fields.entry(reference) {
                         Entry::Vacant(entry) => {
-                            entry.insert(VisibleWidgetStates::default()).record(appearance.as_ref());
+                            entry
+                                .insert(VisibleWidgetStates::default())
+                                .record(appearance.as_ref(), inherits_value);
                         }
                         Entry::Occupied(mut entry) => {
-                            if !entry.get_mut().record(appearance.as_ref()) {
+                            if !entry.get_mut().record(appearance.as_ref(), inherits_value) {
                                 break;
                             }
                         }
@@ -401,6 +431,49 @@ impl FormExtractor {
             }
         }
         Self::extract_fields_impl(doc, false, Some(&visible_fields))
+    }
+
+    fn radio_selection(doc: &PdfDocument, group: ObjectRef) -> RadioSelection {
+        let Ok(field) = doc.load_object_shared(group) else {
+            return RadioSelection::Inherited;
+        };
+        let Some(dict) = field.as_dict() else {
+            return RadioSelection::Inherited;
+        };
+        if Self::field_dict_integer(doc, dict, "Ff").unwrap_or_default() & field_flags::RADIO == 0
+            || !Self::inherited_attr(doc, dict, "FT").is_some_and(|ft| ft.as_name() == Some("Btn"))
+        {
+            return RadioSelection::Inherited;
+        }
+        let Some(Object::Name(value)) = Self::inherited_attr(doc, dict, "V") else {
+            return RadioSelection::Inherited;
+        };
+        let Some(Object::Array(kids)) = dict.get("Kids").and_then(|kids| Self::resolve_object(doc, kids).ok()) else {
+            return RadioSelection::Inherited;
+        };
+        // With /Opt, a numeric on-state identifies the corresponding widget in /Kids.
+        if let Ok(index) = value.parse::<usize>()
+            && let Some(Object::Array(options)) = Self::inherited_attr(doc, dict, "Opt")
+            && index < options.len()
+            && let Some(widget) = kids.get(index).and_then(Object::as_reference)
+        {
+            return RadioSelection::IndexedWidget(widget);
+        }
+        // Otherwise an explicit matching /AS identifies the selection. Only
+        // consult sibling widget dictionaries, without opening skipped pages.
+        for reference in kids.iter().filter_map(Object::as_reference) {
+            let Ok(widget) = doc.load_object_shared(reference) else {
+                continue;
+            };
+            let state = widget
+                .as_dict()
+                .and_then(|d| d.get("AS"))
+                .and_then(|state| Self::resolve_object(doc, state).ok());
+            if state.as_ref().and_then(Object::as_name) == Some(value.as_str()) {
+                return RadioSelection::ExplicitAppearance;
+            }
+        }
+        RadioSelection::Inherited
     }
 
     fn extract_fields_impl(
