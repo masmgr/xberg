@@ -19,12 +19,33 @@ thread_local! {
     static CHOICE_OPTIONS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[derive(Default)]
+struct VisibleWidgetStates {
+    selected: HashSet<String>,
+    inherits_value: bool,
+}
+
+impl VisibleWidgetStates {
+    /// Return whether this widget adds information to propagate to its parent.
+    fn record(&mut self, appearance: Option<&Object>) -> bool {
+        match appearance {
+            None => {
+                let changed = !self.inherits_value;
+                self.inherits_value = true;
+                changed
+            }
+            Some(Object::Name(name)) if name != "Off" => self.selected.insert(name.clone()),
+            _ => false,
+        }
+    }
+}
+
 /// Traversal state shared across one AcroForm field-tree walk. ~keep
 #[derive(Default)]
 struct FieldWalk<'a> {
     visited: HashSet<ObjectRef>,
     visited_fields: usize,
-    visible_fields: Option<&'a HashMap<ObjectRef, HashSet<String>>>,
+    visible_fields: Option<&'a HashMap<ObjectRef, VisibleWidgetStates>>,
     /// Keep choice values as export values (what FDF/XFDF `/V` must carry) instead of display text.
     export_values: bool,
 }
@@ -324,7 +345,7 @@ impl FormExtractor {
         {
             return Ok(Vec::new());
         }
-        let mut visible_fields = HashMap::<ObjectRef, HashSet<String>>::new();
+        let mut visible_fields = HashMap::<ObjectRef, VisibleWidgetStates>::new();
         for index in 0..doc.page_count()? {
             let Ok(page) = doc.get_page_shared(index) else {
                 continue;
@@ -350,23 +371,21 @@ impl FormExtractor {
                 {
                     continue;
                 }
-                // /AS identifies the selected appearance on this widget. Reading only
-                // retained annotations keeps a shared field's selection page-scoped.
-                let state = dict
+                // Without /AS a widget can display the inherited /V. An explicit
+                // /Off (or an unreadable /AS) provides no selected state.
+                let appearance = dict
                     .get("AS")
-                    .and_then(|state| Self::resolve_object(doc, state).ok())
-                    .and_then(|state| state.as_name().filter(|name| *name != "Off").map(str::to_owned));
-                let states = visible_fields.entry(reference).or_default();
-                states.extend(state.iter().cloned());
+                    .map(|state| Self::resolve_object(doc, state).unwrap_or(Object::Null));
+                visible_fields.entry(reference).or_default().record(appearance.as_ref());
                 let mut parent = dict.get("Parent").and_then(Object::as_reference);
                 for _ in 0..MAX_PARENT_DEPTH {
                     let Some(reference) = parent else { break };
                     match visible_fields.entry(reference) {
                         Entry::Vacant(entry) => {
-                            entry.insert(state.iter().cloned().collect());
+                            entry.insert(VisibleWidgetStates::default()).record(appearance.as_ref());
                         }
                         Entry::Occupied(mut entry) => {
-                            if state.as_ref().is_none_or(|name| !entry.get_mut().insert(name.clone())) {
+                            if !entry.get_mut().record(appearance.as_ref()) {
                                 break;
                             }
                         }
@@ -387,7 +406,7 @@ impl FormExtractor {
     fn extract_fields_impl(
         doc: &PdfDocument,
         export_values: bool,
-        visible_fields: Option<&HashMap<ObjectRef, HashSet<String>>>,
+        visible_fields: Option<&HashMap<ObjectRef, VisibleWidgetStates>>,
     ) -> Result<Vec<FormField>> {
         let catalog = doc.catalog()?;
         let catalog_dict = catalog
@@ -501,14 +520,15 @@ impl FormExtractor {
 
         let mut attrs = Self::extract_field_attributes(doc, field_dict, &field_type, !walk.export_values);
         // A merged widget/field with its own value is already scoped by its
-        // annotation. For shared buttons, require a retained widget to select /V.
+        // annotation. Shared buttons may select /V explicitly or inherit it.
         if field_type == FieldType::Button
             && (has_kids || !field_dict.contains_key("V"))
             && let Some(states) = walk.visible_fields.and_then(|fields| fields.get(&object_ref?))
             && let Some(value) = Self::inherited_attr(doc, field_dict, "V")
             && let Some(name) = value.as_name()
             && name != "Off"
-            && !states.contains(name)
+            && !states.inherits_value
+            && !states.selected.contains(name)
         {
             attrs.value = FieldValue::None;
         }

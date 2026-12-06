@@ -285,8 +285,8 @@ fn truncated_pdf_does_not_inherit_a_visible_page_for_an_out_of_range_figure() {
 }
 
 #[test]
-fn shared_radio_value_requires_a_retained_selected_widget() {
-    use lopdf::{Document, Object, dictionary};
+fn shared_radio_value_respects_retained_widget_appearance_states() {
+    use lopdf::{Document, Object, Stream, dictionary};
 
     let mut pdf = Document::load_mem(PDF).unwrap();
     let pages = pdf.get_pages();
@@ -319,21 +319,37 @@ fn shared_radio_value_requires_a_retained_selected_widget() {
 
     let mut cfg = config("native");
     cfg.output_format = xberg::core::config::OutputFormat::Markdown;
-    for (first_state, last_state, selected, expected) in [
-        ("Off", "LateSelection", "LateSelection", None),
-        ("EarlySelection", "Off", "EarlySelection", Some("EarlySelection")),
+    let normal = pdf.add_object(Stream::new(
+        dictionary! { "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 10.into(), 20.into()] },
+        Vec::new(),
+    ));
+    for (first_state, stream_appearance, last_state, selected, expected) in [
+        (Some("Off"), false, "LateSelection", "LateSelection", None),
+        (
+            Some("EarlySelection"),
+            false,
+            "Off",
+            "EarlySelection",
+            Some("EarlySelection"),
+        ),
+        (None, false, "Off", "EarlySelection", Some("EarlySelection")),
+        (None, true, "Off", "EarlySelection", Some("EarlySelection")),
     ] {
-        for (object, key, state) in [
-            (first_widget, "AS", first_state),
-            (last_widget, "AS", last_state),
-            (parent, "V", selected),
-        ] {
-            pdf.get_object_mut(object)
-                .unwrap()
-                .as_dict_mut()
-                .unwrap()
-                .set(key, Object::Name(state.as_bytes().to_vec()));
+        let first = pdf.get_dictionary_mut(first_widget).unwrap();
+        if let Some(state) = first_state {
+            first.set("AS", Object::Name(state.as_bytes().to_vec()));
+        } else {
+            first.remove(b"AS");
         }
+        if stream_appearance {
+            first.set("AP", dictionary! { "N" => normal });
+        }
+        pdf.get_dictionary_mut(last_widget)
+            .unwrap()
+            .set("AS", Object::Name(last_state.as_bytes().to_vec()));
+        pdf.get_dictionary_mut(parent)
+            .unwrap()
+            .set("V", Object::Name(selected.as_bytes().to_vec()));
         let mut bytes = Vec::new();
         pdf.save_to(&mut bytes).unwrap();
         let request = ExtractInputWithOptions::new(ExtractInput::from_bytes(bytes, "application/pdf", None));
