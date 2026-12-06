@@ -52,29 +52,24 @@ impl ButtonSelection {
     fn allows_inheritance(&self, doc: &PdfDocument, widget: ObjectRef, appearance: Option<&Object>) -> bool {
         match self {
             Self::Inherited => true,
-            Self::NamedAppearance { value, allow_unknown } => {
-                let Some(appearance) = appearance else {
-                    return *allow_unknown;
-                };
-                let resolved = appearance.as_reference().and_then(|r| doc.load_object_shared(r).ok());
-                let Some(normal) = resolved
-                    .as_deref()
-                    .unwrap_or(appearance)
-                    .as_dict()
-                    .and_then(|ap| ap.get("N"))
-                else {
-                    return *allow_unknown;
-                };
-                let resolved = normal.as_reference().and_then(|r| doc.load_object_shared(r).ok());
-                // Only a normal appearance state dictionary enumerates valid names.
-                match resolved.as_deref().unwrap_or(normal) {
-                    Object::Dictionary(states) => states.contains_key(value),
-                    _ => *allow_unknown,
-                }
-            }
+            Self::NamedAppearance { value, allow_unknown } => appearance
+                .and_then(|ap| normal_appearance_supports(doc, ap, value))
+                .unwrap_or(*allow_unknown),
             Self::ExplicitAppearance => false,
             Self::IndexedWidget(selected) => *selected == widget,
         }
+    }
+}
+
+/// A normal appearance stream does not enumerate states. Only a state dictionary
+/// can tell us whether this widget supports the named value.
+fn normal_appearance_supports(doc: &PdfDocument, appearance: &Object, value: &str) -> Option<bool> {
+    let resolved_ap = appearance.as_reference().and_then(|r| doc.load_object_shared(r).ok());
+    let normal = resolved_ap.as_deref().unwrap_or(appearance).as_dict()?.get("N")?;
+    let resolved_normal = normal.as_reference().and_then(|r| doc.load_object_shared(r).ok());
+    match resolved_normal.as_deref().unwrap_or(normal) {
+        Object::Dictionary(states) => Some(states.contains_key(value)),
+        _ => None,
     }
 }
 

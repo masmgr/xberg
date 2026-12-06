@@ -332,16 +332,16 @@ fn radio_without_appearance_state_only_inherits_a_supported_value() {
     cfg.output_format = xberg::core::config::OutputFormat::Markdown;
     const RADIO: i64 = 1 << 15;
     const IN_UNISON: i64 = 1 << 25;
-    for (selected, flags, last_state, visible) in [
-        ("Late", RADIO, None, false),
-        ("Early", RADIO, None, true),
-        ("Shared", RADIO, Some("Shared"), false),
-        ("Shared", RADIO | IN_UNISON, Some("Shared"), true),
-        ("Late", RADIO | IN_UNISON, Some("Late"), false),
+    for ([first_on, last_on], selected, flags, last_state, visible) in [
+        (["Early", "Late"], "Late", RADIO, None, false),
+        (["Early", "Late"], "Early", RADIO, None, true),
+        (["Shared", "Shared"], "Shared", RADIO, Some("Shared"), false),
+        (["Shared", "Shared"], "Shared", RADIO | IN_UNISON, Some("Shared"), true),
+        (["Early", "Late"], "Late", RADIO | IN_UNISON, Some("Late"), false),
     ] {
-        for (widget, on_state) in [(first, "Early"), (last, "Late")] {
+        for (widget, on_state) in [(first, first_on), (last, last_on)] {
             let mut states = dictionary! { "Off" => normal };
-            states.set(if selected == "Shared" { selected } else { on_state }, normal);
+            states.set(on_state, normal);
             let states = pdf.add_object(states);
             let appearance = pdf.add_object(dictionary! { "N" => states });
             pdf.get_dictionary_mut(widget).unwrap().set("AP", appearance);
