@@ -328,18 +328,31 @@ fn radio_without_appearance_state_only_inherits_a_supported_value() {
         dictionary! { "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 10.into(), 20.into()] },
         Vec::new(),
     ));
-    for (widget, on_state) in [(first, "Early"), (last, "Late")] {
-        let mut states = dictionary! { "Off" => normal };
-        states.set(on_state, normal);
-        let states = pdf.add_object(states);
-        let appearance = pdf.add_object(dictionary! { "N" => states });
-        pdf.get_dictionary_mut(widget).unwrap().set("AP", appearance);
-    }
     let mut cfg = config("native");
     cfg.output_format = xberg::core::config::OutputFormat::Markdown;
-    for selected in ["Late", "Early"] {
+    const RADIO: i64 = 1 << 15;
+    const IN_UNISON: i64 = 1 << 25;
+    for (selected, flags, last_state, visible) in [
+        ("Late", RADIO, None, false),
+        ("Early", RADIO, None, true),
+        ("Shared", RADIO, Some("Shared"), false),
+        ("Shared", RADIO | IN_UNISON, Some("Shared"), true),
+        ("Late", RADIO | IN_UNISON, Some("Late"), false),
+    ] {
+        for (widget, on_state) in [(first, "Early"), (last, "Late")] {
+            let mut states = dictionary! { "Off" => normal };
+            states.set(if selected == "Shared" { selected } else { on_state }, normal);
+            let states = pdf.add_object(states);
+            let appearance = pdf.add_object(dictionary! { "N" => states });
+            pdf.get_dictionary_mut(widget).unwrap().set("AP", appearance);
+        }
+        if let Some(state) = last_state {
+            pdf.get_dictionary_mut(last).unwrap().set("AS", state);
+        } else {
+            pdf.get_dictionary_mut(last).unwrap().remove(b"AS");
+        }
         let group = pdf.get_dictionary_mut(parent).unwrap();
-        group.set("Ff", 1 << 15);
+        group.set("Ff", flags);
         group.set("V", Object::Name(selected.as_bytes().to_vec()));
         let mut bytes = Vec::new();
         pdf.save_to(&mut bytes).unwrap();
@@ -348,12 +361,12 @@ fn radio_without_appearance_state_only_inherits_a_supported_value() {
                 ExtractInputWithOptions::new(ExtractInput::from_bytes(bytes.clone(), "application/pdf", None));
             request.pdf_page_limit = limit;
             let result = run(request, &cfg).unwrap();
-            let expected = (limit.is_none() || selected == "Early").then_some(selected);
+            let expected = (limit.is_none() || visible).then_some(selected);
             let answer = result.form_fields.iter().find(|f| f.name == "answer").unwrap();
             assert_eq!(
                 answer.value.as_deref(),
                 expected,
-                "limit={limit:?}, selected={selected}"
+                "limit={limit:?}, selected={selected}, flags={flags}"
             );
             assert_eq!(
                 result.content.contains(&format!("answer: {selected}")),
@@ -392,6 +405,7 @@ fn shared_button_value_respects_retained_widget_appearance_states() {
         (RADIO, None, false, "Off", "EarlySelection", Some("EarlySelection")),
         (RADIO, None, true, "Off", "EarlySelection", Some("EarlySelection")),
         (RADIO, None, false, "LateSelection", "LateSelection", None),
+        (RADIO | (1 << 25), None, true, "LateSelection", "LateSelection", None),
         (RADIO, None, false, "Off", "Off", Some("false")),
         (RADIO, None, false, "Off", "0", Some("0")),
         (RADIO, None, false, "1", "1", None),
