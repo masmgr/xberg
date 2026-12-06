@@ -285,7 +285,7 @@ fn truncated_pdf_does_not_inherit_a_visible_page_for_an_out_of_range_figure() {
 }
 
 #[test]
-fn shared_radio_value_respects_retained_widget_appearance_states() {
+fn shared_button_value_respects_retained_widget_appearance_states() {
     use lopdf::{Document, Object, Stream, dictionary};
 
     let mut pdf = Document::load_mem(PDF).unwrap();
@@ -309,7 +309,7 @@ fn shared_radio_value_respects_retained_widget_appearance_states() {
     pdf.set_object(
         parent,
         dictionary! {
-            "FT" => "Btn", "T" => Object::string_literal("answer"), "Ff" => 1 << 15,
+            "FT" => "Btn", "T" => Object::string_literal("answer"),
             "Kids" => vec![Object::Reference(first_widget), Object::Reference(last_widget)],
         },
     );
@@ -323,21 +323,26 @@ fn shared_radio_value_respects_retained_widget_appearance_states() {
         dictionary! { "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 10.into(), 20.into()] },
         Vec::new(),
     ));
-    for (first_state, stream_appearance, last_state, selected, expected) in [
-        (Some("Off"), false, "LateSelection", "LateSelection", None),
+    const RADIO: i64 = 1 << 15;
+    const CHECKBOX: i64 = 0;
+    for (flags, first_state, stream_appearance, last_state, selected, expected) in [
+        (RADIO, Some("Off"), false, "LateSelection", "LateSelection", None),
         (
+            RADIO,
             Some("EarlySelection"),
             false,
             "Off",
             "EarlySelection",
             Some("EarlySelection"),
         ),
-        (None, false, "Off", "EarlySelection", Some("EarlySelection")),
-        (None, true, "Off", "EarlySelection", Some("EarlySelection")),
-        (None, false, "LateSelection", "LateSelection", None),
-        (None, false, "Off", "0", Some("0")),
-        (None, false, "1", "1", None),
-        (None, true, "Off", "1", None),
+        (RADIO, None, false, "Off", "EarlySelection", Some("EarlySelection")),
+        (RADIO, None, true, "Off", "EarlySelection", Some("EarlySelection")),
+        (RADIO, None, false, "LateSelection", "LateSelection", None),
+        (RADIO, None, false, "Off", "0", Some("0")),
+        (RADIO, None, false, "1", "1", None),
+        (RADIO, None, true, "Off", "1", None),
+        (CHECKBOX, None, true, "Off", "0", Some("0")),
+        (CHECKBOX, None, true, "1", "1", None),
     ] {
         let first = pdf.get_dictionary_mut(first_widget).unwrap();
         if let Some(state) = first_state {
@@ -351,6 +356,7 @@ fn shared_radio_value_respects_retained_widget_appearance_states() {
             first.remove(b"AP");
         }
         let group = pdf.get_dictionary_mut(parent).unwrap();
+        group.set("Ff", flags);
         group.set("V", Object::Name(selected.as_bytes().to_vec()));
         if matches!(selected, "0" | "1") {
             group.set(

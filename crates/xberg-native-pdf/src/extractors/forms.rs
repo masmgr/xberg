@@ -40,14 +40,14 @@ impl VisibleWidgetStates {
     }
 }
 
-/// Where a radio group's /V can be attributed when a widget omits /AS.
-enum RadioSelection {
+/// Where a button field's /V can be attributed when a widget omits /AS.
+enum ButtonSelection {
     Inherited,
     ExplicitAppearance,
     IndexedWidget(ObjectRef),
 }
 
-impl RadioSelection {
+impl ButtonSelection {
     fn allows_inheritance(&self, widget: ObjectRef) -> bool {
         match self {
             Self::Inherited => true,
@@ -363,7 +363,7 @@ impl FormExtractor {
             return Ok(Vec::new());
         }
         let mut visible_fields = HashMap::<ObjectRef, VisibleWidgetStates>::new();
-        let mut radio_selections = HashMap::new();
+        let mut button_selections = HashMap::new();
         for index in 0..doc.page_count()? {
             let Ok(page) = doc.get_page_shared(index) else {
                 continue;
@@ -397,9 +397,9 @@ impl FormExtractor {
                 let mut parent = dict.get("Parent").and_then(Object::as_reference);
                 let inherits_value = appearance.is_none()
                     && parent.is_none_or(|group| {
-                        radio_selections
+                        button_selections
                             .entry(group)
-                            .or_insert_with(|| Self::radio_selection(doc, group))
+                            .or_insert_with(|| Self::button_selection(doc, group))
                             .allows_inheritance(reference)
                     });
                 visible_fields
@@ -433,23 +433,24 @@ impl FormExtractor {
         Self::extract_fields_impl(doc, false, Some(&visible_fields))
     }
 
-    fn radio_selection(doc: &PdfDocument, group: ObjectRef) -> RadioSelection {
+    fn button_selection(doc: &PdfDocument, group: ObjectRef) -> ButtonSelection {
         let Ok(field) = doc.load_object_shared(group) else {
-            return RadioSelection::Inherited;
+            return ButtonSelection::Inherited;
         };
         let Some(dict) = field.as_dict() else {
-            return RadioSelection::Inherited;
+            return ButtonSelection::Inherited;
         };
-        if Self::field_dict_integer(doc, dict, "Ff").unwrap_or_default() & field_flags::RADIO == 0
+        let flags = Self::field_dict_integer(doc, dict, "Ff").unwrap_or_default();
+        if flags & field_flags::PUSH_BUTTON != 0
             || !Self::inherited_attr(doc, dict, "FT").is_some_and(|ft| ft.as_name() == Some("Btn"))
         {
-            return RadioSelection::Inherited;
+            return ButtonSelection::Inherited;
         }
         let Some(Object::Name(value)) = Self::inherited_attr(doc, dict, "V") else {
-            return RadioSelection::Inherited;
+            return ButtonSelection::Inherited;
         };
         let Some(Object::Array(kids)) = dict.get("Kids").and_then(|kids| Self::resolve_object(doc, kids).ok()) else {
-            return RadioSelection::Inherited;
+            return ButtonSelection::Inherited;
         };
         // With /Opt, a numeric on-state identifies the corresponding widget in /Kids.
         if let Ok(index) = value.parse::<usize>()
@@ -457,9 +458,12 @@ impl FormExtractor {
             && index < options.len()
             && let Some(widget) = kids.get(index).and_then(Object::as_reference)
         {
-            return RadioSelection::IndexedWidget(widget);
+            return ButtonSelection::IndexedWidget(widget);
         }
-        // Otherwise an explicit matching /AS identifies the selection. Only
+        if flags & field_flags::RADIO == 0 {
+            return ButtonSelection::Inherited;
+        }
+        // For radio buttons an explicit matching /AS identifies the selection. Only
         // consult sibling widget dictionaries, without opening skipped pages.
         for reference in kids.iter().filter_map(Object::as_reference) {
             let Ok(widget) = doc.load_object_shared(reference) else {
@@ -470,10 +474,10 @@ impl FormExtractor {
                 .and_then(|d| d.get("AS"))
                 .and_then(|state| Self::resolve_object(doc, state).ok());
             if state.as_ref().and_then(Object::as_name) == Some(value.as_str()) {
-                return RadioSelection::ExplicitAppearance;
+                return ButtonSelection::ExplicitAppearance;
             }
         }
-        RadioSelection::Inherited
+        ButtonSelection::Inherited
     }
 
     fn extract_fields_impl(
