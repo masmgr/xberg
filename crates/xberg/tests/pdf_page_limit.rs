@@ -284,9 +284,8 @@ fn truncated_pdf_does_not_inherit_a_visible_page_for_an_out_of_range_figure() {
     }
 }
 
-#[test]
-fn shared_button_value_respects_retained_widget_appearance_states() {
-    use lopdf::{Document, Object, Stream, dictionary};
+fn shared_button_pdf() -> (lopdf::Document, lopdf::ObjectId, lopdf::ObjectId, lopdf::ObjectId) {
+    use lopdf::{Document, Object, dictionary};
 
     let mut pdf = Document::load_mem(PDF).unwrap();
     let pages = pdf.get_pages();
@@ -317,6 +316,61 @@ fn shared_button_value_respects_retained_widget_appearance_states() {
         .unwrap()
         .set("AcroForm", dictionary! { "Fields" => vec![Object::Reference(parent)] });
 
+    (pdf, parent, first_widget, last_widget)
+}
+
+#[test]
+fn radio_without_appearance_state_only_inherits_a_supported_value() {
+    use lopdf::{Object, Stream, dictionary};
+
+    let (mut pdf, parent, first, last) = shared_button_pdf();
+    let normal = pdf.add_object(Stream::new(
+        dictionary! { "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 10.into(), 20.into()] },
+        Vec::new(),
+    ));
+    for (widget, on_state) in [(first, "Early"), (last, "Late")] {
+        let mut states = dictionary! { "Off" => normal };
+        states.set(on_state, normal);
+        let states = pdf.add_object(states);
+        let appearance = pdf.add_object(dictionary! { "N" => states });
+        pdf.get_dictionary_mut(widget).unwrap().set("AP", appearance);
+    }
+    let mut cfg = config("native");
+    cfg.output_format = xberg::core::config::OutputFormat::Markdown;
+    for selected in ["Late", "Early"] {
+        let group = pdf.get_dictionary_mut(parent).unwrap();
+        group.set("Ff", 1 << 15);
+        group.set("V", Object::Name(selected.as_bytes().to_vec()));
+        let mut bytes = Vec::new();
+        pdf.save_to(&mut bytes).unwrap();
+        for limit in [None, Some(1)] {
+            let mut request =
+                ExtractInputWithOptions::new(ExtractInput::from_bytes(bytes.clone(), "application/pdf", None));
+            request.pdf_page_limit = limit;
+            let result = run(request, &cfg).unwrap();
+            let expected = (limit.is_none() || selected == "Early").then_some(selected);
+            let answer = result.form_fields.iter().find(|f| f.name == "answer").unwrap();
+            assert_eq!(
+                answer.value.as_deref(),
+                expected,
+                "limit={limit:?}, selected={selected}"
+            );
+            assert_eq!(
+                result.content.contains(&format!("answer: {selected}")),
+                expected.is_some()
+            );
+            if expected.is_none() {
+                assert!(result.form_fields.iter().all(|f| f.value.is_none()));
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_button_value_respects_retained_widget_appearance_states() {
+    use lopdf::{Object, Stream, dictionary};
+
+    let (mut pdf, parent, first_widget, last_widget) = shared_button_pdf();
     let mut cfg = config("native");
     cfg.output_format = xberg::core::config::OutputFormat::Markdown;
     let normal = pdf.add_object(Stream::new(

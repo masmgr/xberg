@@ -43,14 +43,34 @@ impl VisibleWidgetStates {
 /// Where a button field's /V can be attributed when a widget omits /AS.
 enum ButtonSelection {
     Inherited,
+    NamedAppearance(String),
     ExplicitAppearance,
     IndexedWidget(ObjectRef),
 }
 
 impl ButtonSelection {
-    fn allows_inheritance(&self, widget: ObjectRef) -> bool {
+    fn allows_inheritance(&self, doc: &PdfDocument, widget: ObjectRef, appearance: Option<&Object>) -> bool {
         match self {
             Self::Inherited => true,
+            Self::NamedAppearance(value) => {
+                let Some(appearance) = appearance else { return true };
+                let resolved = appearance.as_reference().and_then(|r| doc.load_object_shared(r).ok());
+                let Some(normal) = resolved
+                    .as_deref()
+                    .unwrap_or(appearance)
+                    .as_dict()
+                    .and_then(|ap| ap.get("N"))
+                else {
+                    return true;
+                };
+                let resolved = normal.as_reference().and_then(|r| doc.load_object_shared(r).ok());
+                // Only a normal appearance state dictionary enumerates valid names.
+                // A single appearance stream leaves the inherited value unrestricted.
+                match resolved.as_deref().unwrap_or(normal) {
+                    Object::Dictionary(states) => states.contains_key(value),
+                    _ => true,
+                }
+            }
             Self::ExplicitAppearance => false,
             Self::IndexedWidget(selected) => *selected == widget,
         }
@@ -400,7 +420,7 @@ impl FormExtractor {
                         button_selections
                             .entry(group)
                             .or_insert_with(|| Self::button_selection(doc, group))
-                            .allows_inheritance(reference)
+                            .allows_inheritance(doc, reference, dict.get("AP"))
                     });
                 visible_fields
                     .entry(reference)
@@ -454,7 +474,7 @@ impl FormExtractor {
             return ButtonSelection::Inherited;
         }
         let Some(Object::Array(kids)) = dict.get("Kids").and_then(|kids| Self::resolve_object(doc, kids).ok()) else {
-            return ButtonSelection::Inherited;
+            return ButtonSelection::NamedAppearance(value);
         };
         // With /Opt, a numeric on-state identifies the corresponding widget in /Kids.
         if let Ok(index) = value.parse::<usize>()
@@ -465,7 +485,7 @@ impl FormExtractor {
             return ButtonSelection::IndexedWidget(widget);
         }
         if flags & field_flags::RADIO == 0 {
-            return ButtonSelection::Inherited;
+            return ButtonSelection::NamedAppearance(value);
         }
         // For radio buttons an explicit matching /AS identifies the selection. Only
         // consult sibling widget dictionaries, without opening skipped pages.
@@ -481,7 +501,7 @@ impl FormExtractor {
                 return ButtonSelection::ExplicitAppearance;
             }
         }
-        ButtonSelection::Inherited
+        ButtonSelection::NamedAppearance(value)
     }
 
     fn extract_fields_impl(
